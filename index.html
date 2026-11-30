@@ -8,12 +8,12 @@
   :root { --bg:#16181d; --panel:#20232a; --text:#e8e8ea; --muted:#9aa0aa; --accent:#4f8cff; --err:#ff6b6b; }
   * { box-sizing: border-box; }
   body { margin:0; font-family: system-ui, Segoe UI, Arial, sans-serif; background:var(--bg); color:var(--text);
-         display:grid; grid-template-columns: 360px 1fr; height:100vh; }
-  aside { background:var(--panel); padding:22px 24px; display:flex; flex-direction:column; gap:14px; overflow-y:auto; }
+         display:grid; grid-template-columns: 370px 1fr; height:100vh; }
+  aside { background:var(--panel); padding:22px 24px; display:flex; flex-direction:column; gap:13px; overflow-y:auto; }
   h1 { font-size:20px; margin:0 0 4px; }
   p.sub { margin:0; color:var(--muted); font-size:13px; line-height:1.4; }
   label { font-size:13px; color:var(--muted); display:block; margin-bottom:5px; }
-  input[type="text"], select { width:100%; padding:10px 12px; font-size:16px; border-radius:8px; border:1px solid #3a3f4b;
+  input[type="text"], select { width:100%; padding:10px 12px; font-size:15px; border-radius:8px; border:1px solid #3a3f4b;
                                background:#14161a; color:var(--text); }
   input[type="text"] { font-size:18px; letter-spacing:1px; }
   .count { font-size:12px; color:var(--muted); text-align:right; margin-top:4px; }
@@ -26,10 +26,13 @@
   .cap-card { background:#121419; border:1px solid #282c36; border-radius:7px; padding:7px 10px; }
   .cap-label { font-size:11px; color:var(--muted); text-transform:uppercase; letter-spacing:0.4px; }
   .cap-num { font-size:14px; font-weight:600; color:var(--accent); margin-top:2px; }
-  .cap-dims { font-size:11.5px; color:var(--muted); margin-top:2px; }
-  button { padding:12px; font-size:15px; border:0; border-radius:8px; cursor:pointer; font-weight:600; }
+  .cap-dims { font-size:11.5px; color:var(--muted); margin-top:2px; line-height:1.45; }
+  button { padding:11px 12px; font-size:14px; border:0; border-radius:8px; cursor:pointer; font-weight:600; }
   #previewBtn { background:#343a46; color:var(--text); }
-  #downloadBtn { background:var(--accent); color:white; }
+  .dl-group { display:flex; flex-direction:column; gap:8px; }
+  .btn-primary { background:var(--accent); color:white; font-size:15px; padding:12px; }
+  .dl-row { display:grid; grid-template-columns: 1fr 1fr; gap:8px; }
+  .btn-secondary { background:#2a303c; color:var(--text); border:1px solid #3a4150; }
   button:disabled, input:disabled, select:disabled { opacity:.45; cursor:default; }
   #status { font-size:13px; min-height:36px; color:var(--muted); line-height:1.4; }
   #status.err { color:var(--err); }
@@ -43,18 +46,25 @@
 <aside>
   <div>
     <h1>Pet Urn Engraver</h1>
-    <p class="sub">Select a model, set your cat's weight, enter a name, preview in 3D, and download the custom STL.</p>
+    <p class="sub">Select a model, set your pet's live weight, enter a name, preview Urn + Lid in 3D, and choose a download option.</p>
   </div>
   <div>
     <label for="modelSelect">Model</label>
     <select id="modelSelect">
       <option value="cat" selected>Domestic Shorthair Cat Urn (Complete)</option>
+      <option value="scottish_fold">Scottish Fold Cat Urn (Complete)</option>
+      <option value="siberian">Siberian Cat Urn (Complete)</option>
+      <option value="sphynx">Sphynx Cat Urn (Complete)</option>
+      <option value="bengal">Bengal Cat Urn (Complete)</option>
+      <option value="siamese">Siamese Cat Urn (Complete)</option>
+      <option value="norwegian">Norwegian Cat Urn (Complete)</option>
+      <option value="maine_coon">Maine Coon Cat Urn (Complete)</option>
       <option value="base">Blank Base Only (with Screw)</option>
     </select>
   </div>
   <div class="slider-box">
     <div class="slider-head">
-      <span class="slider-title">Cat's Live Weight</span>
+      <span class="slider-title">Pet's Live Weight</span>
       <span class="slider-val" id="weightReadout">4.5 kg / 9.9 lbs</span>
     </div>
     <input type="range" id="weightSlider" min="1.5" max="12.0" step="0.1" value="4.5">
@@ -64,30 +74,36 @@
         <div class="cap-num" id="capReadout">198 mL · 6.7 fl oz</div>
       </div>
       <div class="cap-card">
-        <div class="cap-label">Urn Scale &amp; Size</div>
+        <div class="cap-label">Urn &amp; Lid Scale</div>
         <div class="cap-num" id="scaleReadout">75.1% scale</div>
       </div>
     </div>
-    <div class="cap-dims" id="dimsReadout">Dimensions: Ø 74.6 mm × 109.0 mm tall</div>
+    <div class="cap-dims" id="dimsReadout">Urn: Ø 74.6 × 109.0 mm · Lid: Ø 48.5 × 6.6 mm</div>
   </div>
   <div>
     <label for="text">Engraving text</label>
     <input type="text" id="text" maxlength="15" placeholder="Charlie" autocomplete="off">
-    <div class="count"><span id="count">0</span> / 15</div>
+    <div class="count"><span id="count">0</span> / <span id="maxChars">15</span></div>
   </div>
-  <button id="previewBtn">Preview</button>
-  <button id="downloadBtn">Generate &amp; download STL</button>
+  <button id="previewBtn">Preview Model &amp; Lid</button>
+  <div class="dl-group">
+    <button id="downloadBothBtn" class="btn-primary">Download Model and Lid</button>
+    <div class="dl-row">
+      <button id="downloadModelBtn" class="btn-secondary">Model Only</button>
+      <button id="downloadLidBtn" class="btn-secondary">Lid Only</button>
+    </div>
+  </div>
   <div id="status">Loading models…</div>
   <div class="specs">
     Font: Arial (mixed case &amp; accents)<br>
     Text height: up to 10 mm · Cut depth: 1 mm<br>
-    Alignment: symmetrical under cat's face<br>
-    Default weight: 4.5 kg (~10 lbs, adult Domestic Shorthair)
+    Alignment: symmetrical under pet's face<br>
+    Lid size adapts automatically with Urn scale
   </div>
 </aside>
 <main>
   <canvas id="view"></canvas>
-  <div class="note">3D grid = 10 mm squares (220 × 220 mm build plate). Preview scales live with the slider.</div>
+  <div class="note">3D grid = 10 mm squares (220 × 220 mm build plate). Left = Matching Lid, Right = Model. Preview scales live with slider.</div>
 </main>
 
 <script type="importmap">
@@ -103,38 +119,127 @@ import { STLLoader } from "three/addons/loaders/STLLoader.js";
 
 const $ = (id) => document.getElementById(id);
 const input = $("text"), modelSelect = $("modelSelect"), weightSlider = $("weightSlider"), status = $("status");
-const previewBtn = $("previewBtn"), downloadBtn = $("downloadBtn");
+const previewBtn = $("previewBtn");
+const downloadBothBtn = $("downloadBothBtn"), downloadModelBtn = $("downloadModelBtn"), downloadLidBtn = $("downloadLidBtn");
 
-const ORIG_CAPACITY_ML = 467.2;
-const ML_PER_KG = 44.0;
+let mlPerKg = 44.0;
 const ML_PER_FL_OZ = 29.5735;
-const ORIG_DIAM_MM = 99.36;
-const ORIG_CAT_H_MM = 145.11;
-const ORIG_BASE_H_MM = 11.80;
+
+const MODEL_SPECS = {
+  cat: {
+    label: "Domestic Shorthair Cat Urn (Complete)",
+    origCapacityMl: 455.7,
+    origDiamMm: 100.00,
+    origHeightMm: 145.11,
+    lidOrigDiamMm: 64.61,
+    lidOrigHeightMm: 8.78,
+    camTargetZ: 50,
+  },
+  scottish_fold: {
+    label: "Scottish Fold Cat Urn (Complete)",
+    origCapacityMl: 507.7,
+    origDiamMm: 100.00,
+    origHeightMm: 149.48,
+    lidOrigDiamMm: 64.61,
+    lidOrigHeightMm: 8.78,
+    camTargetZ: 52,
+  },
+  siberian: {
+    label: "Siberian Cat Urn (Complete)",
+    origCapacityMl: 371.5,
+    origDiamMm: 100.00,
+    origHeightMm: 137.63,
+    lidOrigDiamMm: 64.61,
+    lidOrigHeightMm: 8.78,
+    camTargetZ: 48,
+  },
+  sphynx: {
+    label: "Sphynx Cat Urn (Complete)",
+    origCapacityMl: 275.2,
+    origDiamMm: 100.00,
+    origHeightMm: 163.07,
+    lidOrigDiamMm: 64.61,
+    lidOrigHeightMm: 8.78,
+    camTargetZ: 57,
+  },
+  bengal: {
+    label: "Bengal Cat Urn (Complete)",
+    origCapacityMl: 268.7,
+    origDiamMm: 100.00,
+    origHeightMm: 150.47,
+    lidOrigDiamMm: 64.61,
+    lidOrigHeightMm: 8.78,
+    camTargetZ: 53,
+  },
+  siamese: {
+    label: "Siamese Cat Urn (Complete)",
+    origCapacityMl: 249.4,
+    origDiamMm: 100.00,
+    origHeightMm: 158.65,
+    lidOrigDiamMm: 64.61,
+    lidOrigHeightMm: 8.78,
+    camTargetZ: 56,
+  },
+  norwegian: {
+    label: "Norwegian Cat Urn (Complete)",
+    origCapacityMl: 353.4,
+    origDiamMm: 100.00,
+    origHeightMm: 133.11,
+    lidOrigDiamMm: 64.61,
+    lidOrigHeightMm: 8.78,
+    camTargetZ: 47,
+  },
+  maine_coon: {
+    label: "Maine Coon Cat Urn (Complete)",
+    origCapacityMl: 346.6,
+    origDiamMm: 100.00,
+    origHeightMm: 151.82,
+    lidOrigDiamMm: 64.61,
+    lidOrigHeightMm: 8.78,
+    camTargetZ: 53,
+  },
+  base: {
+    label: "Blank Base Only (with Screw)",
+    origCapacityMl: 467.2,
+    origDiamMm: 99.36,
+    origHeightMm: 11.80,
+    lidOrigDiamMm: 64.61,
+    lidOrigHeightMm: 8.78,
+    camTargetZ: 6,
+  },
+};
 
 let previewLoadedScale = null;
 let previewLoadedModel = null;
 
+function getSpec(model) {
+  return MODEL_SPECS[model] || MODEL_SPECS.cat;
+}
+
 function computeSizing() {
+  const model = modelSelect.value;
+  const spec = getSpec(model);
   const wKg = parseFloat(weightSlider.value);
   const wLbs = wKg * 2.20462;
-  const capMl = wKg * ML_PER_KG;
+  const capMl = wKg * mlPerKg;
   const capOz = capMl / ML_PER_FL_OZ;
-  const scale = Math.cbrt(capMl / ORIG_CAPACITY_ML);
-  return { wKg, wLbs, capMl, capOz, scale };
+  const scale = Math.cbrt(capMl / spec.origCapacityMl);
+  return { wKg, wLbs, capMl, capOz, scale, spec };
 }
 
 function updateSliderReadout() {
-  const { wKg, wLbs, capMl, capOz, scale } = computeSizing();
+  const { wKg, wLbs, capMl, capOz, scale, spec } = computeSizing();
   const model = modelSelect.value;
   $("weightReadout").textContent = `${wKg.toFixed(1)} kg / ${wLbs.toFixed(1)} lbs`;
   $("capReadout").textContent = `${Math.round(capMl)} mL · ${capOz.toFixed(1)} fl oz`;
   $("scaleReadout").textContent = `${(scale * 100).toFixed(1)}% scale`;
-  const diam = (ORIG_DIAM_MM * scale).toFixed(1);
-  const h = ((model === "cat" ? ORIG_CAT_H_MM : ORIG_BASE_H_MM) * scale).toFixed(1);
-  $("dimsReadout").textContent = `Dimensions: Ø ${diam} mm × ${h} mm tall`;
+  const urnDiam = (spec.origDiamMm * scale).toFixed(1);
+  const urnH = (spec.origHeightMm * scale).toFixed(1);
+  const lidDiam = (spec.lidOrigDiamMm * scale).toFixed(1);
+  const lidH = (spec.lidOrigHeightMm * scale).toFixed(1);
+  $("dimsReadout").textContent = `Urn: Ø ${urnDiam} × ${urnH} mm · Lid: Ø ${lidDiam} × ${lidH} mm`;
 
-  // Dynamically scale the currently displayed 3D preview mesh in real time against the fixed build plate grid
+  // Dynamically scale both Urn & Lid in unison on the build plate
   if (mesh && previewLoadedScale && previewLoadedModel === model) {
     const rel = scale / previewLoadedScale;
     mesh.scale.set(rel, rel, rel);
@@ -161,15 +266,15 @@ const material = new THREE.MeshStandardMaterial({ color: 0xeeeeee, roughness: 0.
 let mesh = null;
 
 function setCameraForModel(model) {
-  const { scale } = computeSizing();
-  if (model === "cat") {
-    grid.position.z = 0.0;
-    controls.target.set(0, 0, 50 * scale);
-    camera.position.set(0, 290, 105);
+  const { scale, spec } = computeSizing();
+  grid.position.z = 0.0;
+  const cx = 14 * scale;
+  if (model === "base") {
+    controls.target.set(cx, 0, 5 * scale);
+    camera.position.set(cx, 225, 115);
   } else {
-    grid.position.z = -5.8 * scale;
-    controls.target.set(0, 0, 0);
-    camera.position.set(0, 190, 110);
+    controls.target.set(cx, 0, spec.camTargetZ * scale);
+    camera.position.set(cx, 315, 118);
   }
   controls.update();
 }
@@ -178,6 +283,7 @@ updateSliderReadout();
 
 function resize() {
   const w = canvas.parentElement.clientWidth, h = canvas.parentElement.clientHeight;
+  if (!w || !h) return;
   renderer.setSize(w, h, false); camera.aspect = w / h; camera.updateProjectionMatrix();
 }
 window.addEventListener("resize", resize); resize();
@@ -198,7 +304,7 @@ function showStl(buffer, model, loadedScale) {
 // ---------- UI
 function setStatus(msg, err = false) { status.textContent = msg; status.className = err ? "err" : ""; }
 function busy(b) {
-  previewBtn.disabled = downloadBtn.disabled = b;
+  previewBtn.disabled = downloadBothBtn.disabled = downloadModelBtn.disabled = downloadLidBtn.disabled = b;
   input.disabled = modelSelect.disabled = weightSlider.disabled = b;
 }
 input.addEventListener("input", () => { $("count").textContent = input.value.length; });
@@ -211,19 +317,25 @@ modelSelect.addEventListener("change", () => {
   if (input.value.trim()) preview();
 });
 
-async function call(endpoint) {
+async function call(endpoint, exportMode = "model_and_lid") {
   const text = input.value.trim();
   const model = modelSelect.value;
   const weightKg = parseFloat(weightSlider.value);
-  if (!text) { setStatus("Please enter some text.", true); return null; }
+  if (!text && (endpoint === "/api/preview" || exportMode !== "lid_only")) {
+    setStatus("Please enter some text.", true);
+    return null;
+  }
   const res = await fetch(endpoint, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ text, model, weightKg }),
+    body: JSON.stringify({ text, model, weightKg, exportMode }),
   });
   if (!res.ok) {
-    let msg = res.statusText;
-    try { msg = (await res.json()).error; } catch {}
+    let msg = res.statusText || `HTTP ${res.status}`;
+    try {
+      const data = await res.json();
+      if (data && data.error) msg = data.error;
+    } catch {}
     throw new Error(msg);
   }
   return res;
@@ -231,30 +343,30 @@ async function call(endpoint) {
 
 async function preview() {
   const model = modelSelect.value;
-  const { scale, wKg, capMl } = computeSizing();
-  busy(true); setStatus(`Building preview (${wKg.toFixed(1)} kg · ${Math.round(capMl)} mL)…`);
+  const { scale, wKg, capMl, spec } = computeSizing();
+  busy(true); setStatus(`Building Model & Lid preview (${wKg.toFixed(1)} kg · ${Math.round(capMl)} mL)…`);
   try {
-    const res = await call("/api/preview");
+    const res = await call("/api/preview", "model_and_lid");
     if (res) {
       showStl(await res.arrayBuffer(), model, scale);
-      setStatus("Preview ready. Drag to rotate, scroll to zoom.");
+      const lidDiam = res.headers.get("X-Lid-Diam-Mm") || (spec.lidOrigDiamMm * scale).toFixed(1);
+      setStatus(`Preview ready (Urn + Ø ${lidDiam} mm Lid). Drag to rotate, scroll to zoom.`);
     }
-  } catch (e) { setStatus(e.message, true); }
-  busy(false);
+  } catch (e) { setStatus(e.message, true); } finally { busy(false); }
 }
 
-async function download() {
+async function download(exportMode) {
   const model = modelSelect.value;
   const { wKg, capMl } = computeSizing();
-  const sizeHint = model === "cat" ? "~376 MB" : "~183 MB";
-  busy(true); setStatus(`Engraving & scaling full-quality model (${wKg.toFixed(1)} kg · ${Math.round(capMl)} mL, ${sizeHint})…`);
+  const modeLabel = exportMode === "model_and_lid" ? "Model & Lid" : (exportMode === "lid_only" ? "Matching Lid" : "Model Only");
+  busy(true); setStatus(`Generating ${modeLabel} STL (${wKg.toFixed(1)} kg · ${Math.round(capMl)} mL)…`);
   const t0 = performance.now();
   try {
-    const res = await call("/api/engrave");
+    const res = await call("/api/engrave", exportMode);
     if (res) {
+      const hdrName = res.headers.get("X-Filename");
       const name = decodeURIComponent(res.headers.get("X-Text") || "engraved").replace(/ /g, "_");
-      const prefix = model === "cat" ? "Cat_Urn" : "Base";
-      const fileName = `${prefix}_${name}_${wKg.toFixed(1)}kg.stl`;
+      const fileName = hdrName ? decodeURIComponent(hdrName) : `${model}_${exportMode}_${name}_${wKg.toFixed(1)}kg.stl`;
       const blob = await res.blob();
       const a = document.createElement("a");
       a.href = URL.createObjectURL(blob); a.download = fileName;
@@ -262,19 +374,72 @@ async function download() {
       setTimeout(() => URL.revokeObjectURL(a.href), 60000);
       setStatus(`Downloaded ${fileName} (${(blob.size / 1e6).toFixed(1)} MB) in ${((performance.now() - t0) / 1000).toFixed(1)} s.`);
     }
-  } catch (e) { setStatus(e.message, true); }
-  busy(false);
+  } catch (e) { setStatus(e.message, true); } finally { busy(false); }
 }
-previewBtn.onclick = preview;
-downloadBtn.onclick = download;
 
-// wait until the server has loaded the models
+previewBtn.onclick = preview;
+downloadBothBtn.onclick = () => download("model_and_lid");
+downloadModelBtn.onclick = () => download("model_only");
+downloadLidBtn.onclick = () => download("lid_only");
+
+function syncModelsFromStatus(s) {
+  if (typeof s.mlPerKg === "number" && Number.isFinite(s.mlPerKg) && s.mlPerKg > 0) mlPerKg = s.mlPerKg;
+  if (typeof s.minWeightKg === "number") weightSlider.min = String(s.minWeightKg);
+  if (typeof s.maxWeightKg === "number") weightSlider.max = String(s.maxWeightKg);
+  if (typeof s.defaultWeightKg === "number") weightSlider.value = String(s.defaultWeightKg);
+  if (typeof s.maxChars === "number" && s.maxChars > 0) {
+    input.maxLength = s.maxChars;
+    $("maxChars").textContent = String(s.maxChars);
+  }
+  if (!Array.isArray(s.models) || s.models.length === 0) return;
+  const current = modelSelect.value;
+  modelSelect.replaceChildren();
+  for (const m of s.models) {
+    MODEL_SPECS[m.id] = {
+      ...(MODEL_SPECS[m.id] || {}),
+      label: m.label,
+      origCapacityMl: m.origCapacityMl,
+      origDiamMm: m.origDiamMm,
+      origHeightMm: m.origHeightMm,
+      lidOrigDiamMm: m.lidOrigDiamMm,
+      lidOrigHeightMm: m.lidOrigHeightMm,
+      camTargetZ: m.id === "base" ? 6 : Math.round((m.origHeightMm || 145) * 0.35),
+    };
+    const opt = document.createElement("option");
+    opt.value = m.id;
+    opt.textContent = m.label;
+    if (m.id === current) opt.selected = true;
+    modelSelect.appendChild(opt);
+  }
+  updateSliderReadout();
+}
+
+// Wait until the server has loaded all models
 busy(true);
+let pollFailures = 0;
 (async function poll() {
   try {
-    const s = await (await fetch("/api/status")).json();
-    if (s.ready) { busy(false); setStatus("Ready. Adjust weight, enter a name, and click Preview."); input.focus(); return; }
-  } catch {}
+    const res = await fetch("/api/status");
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const s = await res.json();
+    pollFailures = 0;
+    if (s.error) {
+      setStatus(s.error, true);
+      return;
+    }
+    if (s.ready) {
+      syncModelsFromStatus(s);
+      busy(false);
+      setStatus("Ready. Choose a model, adjust weight, enter a name, and click Preview Model & Lid.");
+      input.focus();
+      return;
+    }
+  } catch {
+    pollFailures += 1;
+    if (pollFailures >= 5) {
+      setStatus("Server unreachable — check that python server.py is running.", true);
+    }
+  }
   setTimeout(poll, 1000);
 })();
 </script>

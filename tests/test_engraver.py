@@ -1,0 +1,365 @@
+"""Unit and integration tests for Pet Urn Engraver (`base-engraver`)."""
+from __future__ import annotations
+
+import http.client
+import json
+import struct
+import sys
+import tempfile
+import threading
+import unittest
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+from unittest import mock
+
+import manifold3d as m3d
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+import engraver
+import server
+import stl_io
+
+
+def _write_binary_stl(path: Path, records: np.ndarray, header_text: str) -> None:
+    hdr = header_text.encode("ascii", "replace")[:80].ljust(80, b" ")
+    path.write_bytes(hdr + struct.pack("<I", len(records)) + records.tobytes())
+
+
+def _assert_valid_binary_stl(tc: unittest.TestCase, data: bytes) -> int:
+    tc.assertGreater(len(data), 84)
+    n_tris = struct.unpack("<I", data[80:84])[0]
+    tc.assertGreater(n_tris, 0)
+    tc.assertEqual(len(data), 84 + n_tris * 50)
+    return n_tris
+
+
+def _build_synthetic_base_records() -> np.ndarray:
+    profile = np.array([
+        [26.50, -5.80],
+        [49.68, -5.80],
+        [49.68, 4.70],
+        [48.38, 6.00],
+        [26.50, 6.00],
+    ])
+    man = m3d.Manifold.revolve(m3d.CrossSection([profile], m3d.FillRule.NonZero), 48)
+    return stl_io.manifold_to_records(man)
+
+
+def _build_synthetic_lid_records(
+    radius: float = 32.306,
+    height: float = 8.78,
+    segments: int = 32,
+) -> np.ndarray:
+    lid = m3d.Manifold.cylinder(height=height, radius_low=radius, radius_high=radius, circular_segments=segments)
+    return stl_io.manifold_to_records(lid.translate([128.0, 128.0, 0.0]))
+
+
+def _build_synthetic_cat_body_records(face_deg: float = -48.9) -> np.ndarray:
+    """Create a sculpted cat body around (128, 128, 10.1..145) rotated to `face_deg`."""
+    body = m3d.Manifold.cylinder(height=85.0, radius_low=40.0, radius_high=30.0, circular_segments=24)
+    head = m3d.Manifold.sphere(24.0, circular_segments=20).translate([0.0, 0.0, 102.0])
+    muzzle = m3d.Manifold.sphere(10.0, circular_segments=16).translate([22.0, 0.0, 104.0])
+    ear_l = m3d.Manifold.cylinder(16.0, 7.0, 2.0, circular_segments=12).translate([0.0, -14.0, 122.0])
+    ear_r = m3d.Manifold.cylinder(16.0, 7.0, 2.0, circular_segments=12).translate([0.0, +14.0, 122.0])
+    cat = (body + head + muzzle + ear_l + ear_r).rotate([0.0, 0.0, face_deg]).translate([128.0, 128.0, 10.104])
+    return stl_io.manifold_to_records(cat)
+
+
+class TestEngraverMultiModelAndLid(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.tmp = tempfile.TemporaryDirectory()
+        root = Path(cls.tmp.name)
+
+        cls.base_rec = _build_synthetic_base_records()
+        cls.lid_rec = _build_synthetic_lid_records()
+        cls.base_placed = stl_io.transform_base_records_to_cat_space(
+            cls.base_rec, z_shift=5.80, xy_shift=(128.0, 128.0), scale_factor=1.0
+        )
+
+        cls.base_stl = root / "Base with Screw2.stl"
+        _write_binary_stl(cls.base_stl, cls.base_rec, "Synthetic Base")
+
+        cls.lid_stl = root / "Scottish_Fold_Lid.stl"
+        _write_binary_stl(cls.lid_stl, cls.lid_rec, "LIDv1|scale=1.0000|clr=0.00|breed=Scottish_Fold")
+
+        # Legacy DSH file (body + base + 256-tri disc)
+        dsh_body = _build_synthetic_cat_body_records(face_deg=+41.5)
+        disc = np.zeros(256, dtype=stl_io.STL_DTYPE)
+        disc["v"] = np.array([[128.0, 128.0, 10.0], [129.0, 128.0, 10.0], [128.0, 129.0, 10.0]], dtype=np.float32)
+        cls.dsh_body_len = len(dsh_body)
+        cls.cat_stl = root / "Domestic ShortHair_Complete_Blank.stl"
+        _write_binary_stl(cls.cat_stl, np.concatenate([dsh_body, cls.base_placed, disc]), "Legacy DSH Blank")
+
+        # BLANKv1 Scottish Fold file (body + base)
+        sf_body = _build_synthetic_cat_body_records(face_deg=-40.9)
+        cls.sf_body_len = len(sf_body)
+        cls.sf_stl = root / "Scottish_Fold_Complete_Blank.stl"
+        sf_hdr = f"BLANKv1|cap_ml=507.7|face_deg=-40.9|body_tris={len(sf_body)}|base_tris={len(cls.base_placed)}"
+        _write_binary_stl(cls.sf_stl, np.concatenate([sf_body, cls.base_placed]), sf_hdr)
+
+        cls.extra_breeds = {
+            "siberian": (371.5, -37.2, 34.0, 9.2, 24),
+            "sphynx": (275.2, -44.2, 32.306, 8.78, 28),
+            "bengal": (268.7, -33.8, 32.306, 8.78, 30),
+            "siamese": (249.4, -38.2, 32.306, 8.78, 26),
+            "norwegian": (353.4, -38.6, 32.306, 8.78, 22),
+            "maine_coon": (346.6, -41.5, 32.306, 8.78, 20),
+        }
+        model_paths: dict[str, Path] = {"cat": cls.cat_stl, "scottish_fold": cls.sf_stl}
+        lid_paths: dict[str, Path] = {"cat": cls.lid_stl, "scottish_fold": cls.lid_stl, "base": cls.lid_stl}
+        cls.breed_lid_lens: dict[str, int] = {"scottish_fold": len(cls.lid_rec)}
+        for bkey, (bcap, bdeg, lrad, lh, lseg) in cls.extra_breeds.items():
+            b_body = _build_synthetic_cat_body_records(face_deg=bdeg)
+            b_stl = root / f"{bkey}_Complete_Blank.stl"
+            b_hdr = f"BLANKv1|cap_ml={bcap}|face_deg={bdeg}|body_tris={len(b_body)}|base_tris={len(cls.base_placed)}"
+            _write_binary_stl(b_stl, np.concatenate([b_body, cls.base_placed]), b_hdr)
+            l_rec = _build_synthetic_lid_records(radius=lrad, height=lh, segments=lseg)
+            l_stl = root / f"{bkey}_Lid.stl"
+            _write_binary_stl(l_stl, l_rec, f"LIDv1|scale=1.0000|clr=0.00|breed={bkey}")
+            model_paths[bkey] = b_stl
+            lid_paths[bkey] = l_stl
+            cls.breed_lid_lens[bkey] = len(l_rec)
+
+        cls.synth_base = engraver.Base(
+            cls.base_stl, cls.cat_stl, cls.sf_stl, cls.lid_stl,
+            model_paths=model_paths, lid_paths=lid_paths,
+        )
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls.tmp.cleanup()
+
+    def test_parse_blank_header_validation_and_sizing(self) -> None:
+        parsed = engraver.parse_blank_header(
+            b"BLANKv1|cap_ml=507.7|face_deg=-48.9|body_tris=2095392|base_tris=3679726   "
+        )
+        self.assertEqual(parsed["format"], "BLANKv1")
+        self.assertAlmostEqual(parsed["cap_ml"], 507.7, places=1)
+        self.assertEqual(parsed["body_tris"], 2095392)
+        self.assertEqual(engraver.parse_blank_header(b"Plain STL Header"), {})
+
+        bad_hdr = engraver.parse_blank_header(b"BLANKv1|cap_ml=nan|face_deg=inf|body_tris=-5|base_tris=abc")
+        self.assertEqual(bad_hdr, {"format": "BLANKv1"})
+
+        s_low = engraver.sizing_for_weight(3.0, orig_capacity_ml=507.7)
+        s_high = engraver.sizing_for_weight(9.0, orig_capacity_ml=507.7)
+        self.assertGreater(s_high["scale"], s_low["scale"])
+        self.assertAlmostEqual(s_high["lidDiamMm"], 64.612 * s_high["scale"], delta=0.1)
+        self.assertAlmostEqual(s_high["lidHeightMm"], 8.78 * s_high["scale"], delta=0.1)
+
+        for bad_weight in (True, False, float("nan"), float("inf"), 0.5, 99.0, "abc"):
+            with self.assertRaises(engraver.EngraveError):
+                engraver.sizing_for_weight(bad_weight)  # type: ignore[arg-type]
+
+    def test_safe_filename_and_truncated_stl_rejected(self) -> None:
+        self.assertEqual(stl_io.safe_filename_part("../../evil:cat*name"), "evil_cat_name")
+        self.assertEqual(stl_io.safe_filename_part("..."), "engraved")
+
+        trunc = Path(self.tmp.name) / "truncated.stl"
+        trunc.write_bytes(b"SHORT" + b"\x00" * 75 + struct.pack("<I", 10))
+        with self.assertRaises(RuntimeError):
+            stl_io.read_stl_records(trunc)
+
+    def test_base_loads_all_breeds_and_corresponding_lids(self) -> None:
+        self.assertTrue(self.synth_base.has_cat)
+        self.assertTrue(self.synth_base.has_lid)
+        expected_breeds = {
+            "cat", "scottish_fold", "siberian", "sphynx", "bengal", "siamese", "norwegian", "maine_coon"
+        }
+        self.assertEqual(set(self.synth_base.cat_models.keys()), expected_breeds)
+        sf = self.synth_base.cat_models["scottish_fold"]
+        self.assertAlmostEqual(sf["orig_capacity_ml"], 507.7, places=1)
+        self.assertAlmostEqual(sf["face_azimuth_deg"], -40.9, delta=5.0)
+        self.assertEqual(len(sf["body_records"]), self.sf_body_len)
+        catalog = {item["id"]: item for item in self.synth_base.get_model_catalog()}
+        self.assertEqual(set(catalog.keys()), expected_breeds | {"base"})
+        self.assertAlmostEqual(catalog["siberian"]["lidOrigDiamMm"], 68.0, places=1)
+
+    def test_each_breed_uses_its_corresponding_lid(self) -> None:
+        with mock.patch.object(engraver, "get_base", return_value=self.synth_base):
+            for bkey in ("scottish_fold", "siberian", "sphynx", "bengal", "siamese", "norwegian", "maine_coon"):
+                _, stl_lid, sizing = engraver.engrave(
+                    "", preview=False, model=bkey, weight_kg=5.0, export_mode="lid_only"
+                )
+                n_lid = _assert_valid_binary_stl(self, stl_lid)
+                self.assertEqual(n_lid, self.breed_lid_lens[bkey], msg=f"{bkey} used wrong lid mesh")
+                expected_diam = self.synth_base.get_lid_for_model(bkey)["orig_diam_mm"] * sizing["scale"]
+                lid_v = np.frombuffer(stl_lid[84:], dtype=stl_io.STL_DTYPE, count=n_lid)["v"].reshape(-1, 3)
+                self.assertAlmostEqual(float(lid_v[:, 0].max() - lid_v[:, 0].min()), expected_diam, delta=0.1)
+
+    def test_lazy_breed_lru_cache_eviction(self) -> None:
+        model_paths = {"cat": self.cat_stl, "scottish_fold": self.sf_stl}
+        lid_paths = {"cat": self.lid_stl, "scottish_fold": self.lid_stl, "base": self.lid_stl}
+        lazy_base = engraver.Base(
+            self.base_stl, self.cat_stl, self.sf_stl, self.lid_stl,
+            model_paths=model_paths, lid_paths=lid_paths, max_cached_breeds=1,
+        )
+        self.assertEqual(set(lazy_base._breed_meta.keys()), {"cat", "scottish_fold"})
+        self.assertEqual(len(lazy_base.cat_models), 0)
+        lazy_base.get_cat_model("scottish_fold")
+        self.assertEqual(list(lazy_base.cat_models.keys()), ["scottish_fold"])
+        lazy_base.get_cat_model("cat")
+        self.assertEqual(list(lazy_base.cat_models.keys()), ["cat"])
+
+    def test_engrave_preview_contains_model_and_adaptive_lid(self) -> None:
+        with mock.patch.object(engraver, "get_base", return_value=self.synth_base):
+            _, stl_small, info_small = engraver.engrave(
+                "Milo", preview=True, model="scottish_fold", weight_kg=3.0
+            )
+            _, stl_large, info_large = engraver.engrave(
+                "Milo", preview=True, model="scottish_fold", weight_kg=9.0
+            )
+            _, stl_base_prev, _ = engraver.engrave(
+                "Milo", preview=True, model="base", weight_kg=5.0
+            )
+
+        n_small = _assert_valid_binary_stl(self, stl_small)
+        rec_s = np.frombuffer(stl_small[84:], dtype=stl_io.STL_DTYPE, count=n_small)
+        lid_part_s = rec_s[-len(self.lid_rec):]["v"].reshape(-1, 3)
+        span_x_s = float(lid_part_s[:, 0].max() - lid_part_s[:, 0].min())
+
+        n_large = _assert_valid_binary_stl(self, stl_large)
+        rec_l = np.frombuffer(stl_large[84:], dtype=stl_io.STL_DTYPE, count=n_large)
+        lid_part_l = rec_l[-len(self.lid_rec):]["v"].reshape(-1, 3)
+        span_x_l = float(lid_part_l[:, 0].max() - lid_part_l[:, 0].min())
+
+        self.assertAlmostEqual(span_x_s, self.synth_base.lid_orig_diam * info_small["scale"], delta=0.1)
+        self.assertAlmostEqual(span_x_l, self.synth_base.lid_orig_diam * info_large["scale"], delta=0.1)
+        self.assertGreater(span_x_l, span_x_s)
+        self.assertGreater(_assert_valid_binary_stl(self, stl_base_prev), len(self.lid_rec))
+
+    def test_engrave_all_three_export_modes(self) -> None:
+        with mock.patch.object(engraver, "get_base", return_value=self.synth_base):
+            _, stl_both, sizing = engraver.engrave(
+                "Luna", preview=False, model="scottish_fold", weight_kg=6.5, export_mode="model_and_lid"
+            )
+            _, stl_model, _ = engraver.engrave(
+                "Luna", preview=False, model="scottish_fold", weight_kg=6.5, export_mode="model_only"
+            )
+            name_lid, stl_lid, _ = engraver.engrave(
+                "", preview=False, model="scottish_fold", weight_kg=6.5, export_mode="lid_only"
+            )
+            _, stl_base_both, _ = engraver.engrave(
+                "Luna", preview=False, model="base", weight_kg=6.5, export_mode="model_and_lid"
+            )
+
+        self.assertEqual(name_lid, "")
+        n_both = _assert_valid_binary_stl(self, stl_both)
+        n_model = _assert_valid_binary_stl(self, stl_model)
+        n_lid = _assert_valid_binary_stl(self, stl_lid)
+
+        self.assertEqual(n_lid, len(self.lid_rec))
+        self.assertEqual(n_both, n_model + n_lid)
+        self.assertGreater(_assert_valid_binary_stl(self, stl_base_both), n_lid)
+
+        lid_v = np.frombuffer(stl_lid[84:], dtype=stl_io.STL_DTYPE, count=n_lid)["v"].reshape(-1, 3)
+        self.assertAlmostEqual(float(lid_v[:, 0].max() - lid_v[:, 0].min()), 64.612 * sizing["scale"], delta=0.1)
+        self.assertAlmostEqual(float(lid_v[:, 2].max() - lid_v[:, 2].min()), 8.78 * sizing["scale"], delta=0.1)
+
+
+class TestEngraverServerAPI(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
+        cls.port = cls.httpd.server_address[1]
+        cls.thread = threading.Thread(target=cls.httpd.serve_forever, daemon=True)
+        cls.thread.start()
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls.httpd.shutdown()
+        cls.httpd.server_close()
+
+    def _req_raw(self, method: str, path: str, raw_body: bytes | None = None, ctype: str = "application/json"):
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=30)
+        try:
+            hdrs = {"Content-Type": ctype} if raw_body is not None else {}
+            conn.request(method, path, body=raw_body, headers=hdrs)
+            resp = conn.getresponse()
+            data = resp.read()
+            return resp.status, dict(resp.getheaders()), data
+        finally:
+            conn.close()
+
+    def _req(self, method: str, path: str, body: dict | None = None):
+        raw = json.dumps(body).encode("utf-8") if body is not None else None
+        return self._req_raw(method, path, raw)
+
+    def test_status_preview_and_three_download_modes(self) -> None:
+        synth = TestEngraverMultiModelAndLid.synth_base
+        with mock.patch.object(engraver, "_base", synth), mock.patch.object(
+            engraver, "get_base", return_value=synth
+        ), mock.patch.object(server, "_current_engraver", return_value=engraver):
+            code, _, html_body = self._req("GET", "/")
+            self.assertEqual(code, 200)
+            self.assertIn(b"Scottish Fold Cat Urn", html_body)
+
+            code, _, _ = self._req("GET", "/nonexistent")
+            self.assertEqual(code, 404)
+
+            code, _, body = self._req("GET", "/api/status?t=1")
+            self.assertEqual(code, 200)
+            st = json.loads(body)
+            self.assertTrue(st["ready"])
+            self.assertTrue(st["hasCat"])
+            self.assertTrue(st["hasScottishFold"])
+            self.assertTrue(st["hasLid"])
+            self.assertEqual(
+                [m["id"] for m in st["models"]],
+                ["cat", "scottish_fold", "siberian", "sphynx", "bengal", "siamese", "norwegian", "maine_coon", "base"],
+            )
+
+            code, hdrs, stl_prev = self._req(
+                "POST", "/api/preview", {"text": "Olive", "model": "scottish_fold", "weightKg": 5.5}
+            )
+            self.assertEqual(code, 200)
+            self.assertEqual(hdrs.get("X-Model"), "scottish_fold")
+            self.assertIn("X-Lid-Diam-Mm", hdrs)
+            _assert_valid_binary_stl(self, stl_prev)
+
+            for mode in ("model_and_lid", "model_only", "lid_only"):
+                code, hdrs, stl_dl = self._req(
+                    "POST",
+                    "/api/engrave",
+                    {"text": "Olive" if mode != "lid_only" else "", "model": "scottish_fold", "weightKg": 5.5, "exportMode": mode},
+                )
+                self.assertEqual(code, 200)
+                self.assertEqual(hdrs.get("X-Export-Mode"), mode)
+                self.assertIn("Scottish_Fold_Urn", hdrs.get("X-Filename", ""))
+                _assert_valid_binary_stl(self, stl_dl)
+
+            code, hdrs, _ = self._req(
+                "POST", "/api/engrave", {"text": "Lid", "model": "scottish_fold", "weightKg": 5.5, "exportMode": "lid_only"}
+            )
+            self.assertEqual(code, 200)
+            self.assertEqual(hdrs.get("X-Filename"), "Scottish_Fold_Urn_Lid_Lid_5.5kg.stl")
+
+            code, hdrs, _ = self._req(
+                "POST", "/api/engrave", {"text": "a/b:c", "model": "scottish_fold", "weightKg": 5.5, "exportMode": "model_only"}
+            )
+            self.assertEqual(code, 200)
+            self.assertEqual(hdrs.get("X-Filename"), "Scottish_Fold_Urn_a_b_c_5.5kg.stl")
+
+    def test_invalid_payloads_return_400(self) -> None:
+        synth = TestEngraverMultiModelAndLid.synth_base
+        with mock.patch.object(engraver, "_base", synth), mock.patch.object(
+            engraver, "get_base", return_value=synth
+        ), mock.patch.object(server, "_current_engraver", return_value=engraver):
+            bad_json_bodies = [
+                b"{not-json",
+                b"[1, 2, 3]",
+                b'{"text": "Olive", "weightKg": NaN}',
+                b'{"text": ["Olive"]}',
+                b'{"text": "Olive", "weightKg": true}',
+                b'{"text": "Olive", "model": "bad_model"}',
+            ]
+            for raw in bad_json_bodies:
+                code, _, data = self._req_raw("POST", "/api/engrave", raw)
+                self.assertEqual(code, 400, f"expected 400 for {raw!r}, got {code}: {data!r}")
+
+
+if __name__ == "__main__":
+    unittest.main()
