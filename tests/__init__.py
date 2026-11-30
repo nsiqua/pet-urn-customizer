@@ -1,1 +1,1 @@
-"""Unit and integration tests for base-engraver."""
+"""Unit and integration tests for Pet Urn Customizer (`pet-urn-customizer`)."""

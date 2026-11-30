@@ -1,6 +1,6 @@
 # Product Requirements Document (`prd.md`)
 
-> **Product Name:** Pet Urn Engraver (`base-engraver`)  
+> **Product Name:** Pet Urn Customizer (`pet-urn-customizer`)  
 > **Document Version:** 1.1 (Multi-Breed & Adaptive Lid Release)  
 > **Date:** 2026-11-17  
 > **Status:** Living Document (captures the implemented multi-breed + adaptive lid workflow)
@@ -8,7 +8,7 @@
 ---
 
 ## 1. Overview & Vision
-**Pet Urn Engraver** is a local, privacy-preserving 3D customization tool designed for producing personalized, 3D-printable pet cremation urns. Starting from high-resolution master STL sculptures (`Domestic ShortHair_Complete_Blank.stl`, `Scottish_Fold_Complete_Blank.stl`, `Base with Screw2.stl`) and the matching screw-cover lid (`Scottish_Fold_Lid.stl`), the application enables an operator or customer to:
+**Pet Urn Customizer** is a local, privacy-preserving 3D customization tool designed for producing personalized, 3D-printable pet cremation urns. Starting from high-resolution master STL sculptures (`Domestic ShortHair_Complete_Blank.stl`, `Scottish_Fold_Complete_Blank.stl`, `Base with Screw2.stl`) and the matching screw-cover lid (`Scottish_Fold_Lid.stl`), the application enables an operator or customer to:
 1. Select the **Domestic Shorthair Cat Urn (Complete)**, **Scottish Fold Cat Urn (Complete)**, or **Blank Base Only (with Screw)**.
 2. Specify the pet's live weight to automatically compute the required ash chamber volume and uniformly scale both the urn and its matching screw-cover lid.
 3. Engrave a custom pet name along the curved outer wall of the urn's base at a consistent physical depth and height, automatically aligned beneath the pet's face.

@@ -1,13 +1,13 @@
 # Project Memory (`memory.md`)
 
 > **Last Updated:** 2026-11-17  
-> **Repository:** `base-engraver` (Pet Urn Engraver)  
+> **Repository:** `pet-urn-customizer` (Pet Urn Customizer)  
 > **Status:** Active MVP (Multi-Breed + Adaptive Lid Support)
 
 ---
 
 ## 1. Project Summary
-**Pet Urn Engraver** is a local Python web application and CLI utility that engraves custom text onto the curved cylindrical base of 3D-printable pet urn STL models (`Domestic ShortHair_Complete_Blank.stl`, `Scottish_Fold_Complete_Blank.stl`, and standalone `Base with Screw2.stl`), dynamically scales both the urn and its matching screw-cover lid (`Scottish_Fold_Lid.stl`) to match the pet's live weight, provides a side-by-side Three.js 3D preview of Model + Lid, and exports **Model and Lid**, **Model Only**, or **Lid Only** binary STLs.
+**Pet Urn Customizer** is a local Python web application and CLI utility that engraves custom text onto the curved cylindrical base of 3D-printable pet urn STL models (`Domestic ShortHair_Complete_Blank.stl`, `Scottish_Fold_Complete_Blank.stl`, and standalone `Base with Screw2.stl`), dynamically scales both the urn and its matching screw-cover lid (`Scottish_Fold_Lid.stl`) to match the pet's live weight, provides a side-by-side Three.js 3D preview of Model + Lid, and exports **Model and Lid**, **Model Only**, or **Lid Only** binary STLs.
 
 ---
 

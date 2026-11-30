@@ -1,4 +1,4 @@
-"""Unit and integration tests for Pet Urn Engraver (`base-engraver`)."""
+"""Unit and integration tests for Pet Urn Customizer (`pet-urn-customizer`)."""
 from __future__ import annotations
 
 import http.client

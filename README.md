@@ -1,4 +1,4 @@
-# Pet Urn Engraver
+# Pet Urn Customizer
 
 Local web app that engraves custom text into the curved base of 3D-printable Pet Urn Blanks
 (8 cat breeds + standalone base `Base with Screw2.stl`), scales each urn and its corresponding

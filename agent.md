@@ -1,12 +1,12 @@
 # Agent Guidelines (`agent.md`)
 
-> **Project:** Pet Urn Engraver (`base-engraver`)  
+> **Project:** Pet Urn Customizer (`pet-urn-customizer`)  
 > **Stack:** Python 3.10+ (`numpy`, `trimesh`, `manifold3d`, `matplotlib`, `fonttools`), Vanilla JS + Three.js (`0.170.0`), Standard Library HTTP Server.
 
 ---
 
 ## 1. Purpose of This Document
-This file defines the architecture rules, invariants, workflows, and guardrails for AI agents working on the `base-engraver` repository. Read `memory.md` and `prd.md` before planning or making structural changes.
+This file defines the architecture rules, invariants, workflows, and guardrails for AI agents working on the `pet-urn-customizer` repository. Read `memory.md` and `prd.md` before planning or making structural changes.
 
 ---
 

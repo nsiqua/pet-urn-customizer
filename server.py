@@ -1,4 +1,4 @@
-"""Local HTTP server for the Pet Urn Engraver (Python standard library only).
+"""Local HTTP server for Pet Urn Customizer (Python standard library only).
 
 Run:   python server.py      then open http://localhost:8000
 """
@@ -270,7 +270,7 @@ if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     faulthandler.enable()
     threading.Thread(target=_load_models_bg, daemon=True).start()
-    print(f"Urn engraver running at http://localhost:{PORT}  (Ctrl+C to stop)")
+    print(f"Pet Urn Customizer running at http://localhost:{PORT}  (Ctrl+C to stop)")
     httpd: ThreadingHTTPServer | None = None
     try:
         httpd = ThreadingHTTPServer((HOST, PORT), Handler)
