@@ -40,7 +40,12 @@
   - Specific capacity: $44.0\text{ mL/kg}$ ($\approx 1\text{ in}^3/\text{lb} + 20\%$ buffer for ash bag & clearance).
   - Unscaled usable internal chamber volume ($Z \ge 11.8\text{ mm}$): $V_0 = 467.2\text{ mL}$.
   - Linear scale factor: $s = (V_{\text{req}} / 467.2)^{1/3}$, where $V_{\text{req}} = 44.0 \times W_{\text{kg}}$.
-  - Supported weight range: $1.5\text{–}12.0\text{ kg}$ ($3.3\text{–}26.5\text{ lbs}$), default $4.5\text{ kg}$ ($9.9\text{ lbs}$, $198\text{ mL}$, $s \approx 0.751$).
+  - Supported weight range: `1.0–75.0 kg` (`2.2–165.3 lbs`), with verified 30-breed typical adult weights in `catalog.py` (`BREED_TYPICAL_WEIGHTS_KG`, e.g., `dachshund: 9.5 kg`, `poodle: 23.0 kg`, `rottweiler: 48.0 kg`, `scottish_fold: 4.5 kg`).
+- **Customizer UX & Print Orientation (`index.html`, `stl_io.py`, `engraver.py`):**
+  - Selecting a breed, opening `?model=<slug>`, or hot-discovering a newly deployed blank automatically loads its typical adult weight, scale, and ash capacity.
+  - Inline editable `#weightInput` inside the slider readout stays clutter-free and bi-directionally synced with `#weightSlider`.
+  - `Base._load_lid()` calls `flip_lid_for_printing()` (`180°` X-rotation) so the flat lid back sits flush on `Z = 0` and the recessed finger handle faces `+Z` (visible from above for support-free printing).
+  - Upgraded `Base with Screw2.stl` (`3,684,056` tris, `Base with Screw2.orig.stl` backup) features a shortened (`R_stop = 29.78 mm`), `45°`-double-beveled self-supporting lid stop-ring.
 - **Cutter Pre-Compensation:**
   - Because the boolean operation happens in the unscaled base coordinate space before uniform scaling by $s$, cutter dimensions are divided by $s$ (`eff_cap_height = max_physical_height / s`, `eff_depth = DEPTH / s`, `eff_overshoot = OVERSHOOT / s`, `eff_refine = REFINE_LEN / s`, `eff_margin = EDGE_MARGIN / s`).
   - When the scaled base wall height ($11.80 \times s\text{ mm}$) is smaller than $10.6\text{ mm}$ ($10\text{ mm} + 2 \times 0.3\text{ mm}$ margin), physical letter height automatically caps at $\text{scaled\_wall\_height} - 0.6\text{ mm}$ so letters never breach the top or bottom edges.
@@ -49,7 +54,9 @@
 - **Base Preview:** Uses `Base._preview_shape()`, a 360-segment revolved manifold built from downsampled $r(z)$ ($0.05\text{ mm}$ step) with an inner radius of $29.85\text{ mm}$, avoiding boolean cuts on the 3.68M-triangle screw threads during preview.
 - **Cat Preview:** Uses `Base._decimate_cat_for_preview()`, a vectorized numpy vertex-clustering decimation ($0.85\text{ mm}$ voxel grid) reducing 3.86M triangles to ~250k triangles. Rotated in preview so the engraved face points toward $+Y$ for immediate camera framing.
 - **Real-Time Slider Scaling:** `index.html` scales the loaded Three.js mesh (`mesh.scale.set(rel, rel, rel)`) live against the fixed $220 \times 220\text{ mm}$ build-plate grid while dragging the slider, and triggers a fresh geometry preview on `change`.
-- **Hot-Reloading:** `server.py` checks `engraver.py` modification time (`_engr_mtime`) on each request and reloads `engraver` via `importlib.reload()` while preserving the heavy `_base` singleton in memory (~15–20 s startup load).
+- **Hot-Reloading & Live Blank Auto-Discovery (`catalog.py`, `engraver.py`, `server.py`):**
+  - `server.py` checks `engraver.py`, `catalog.py`, and `stl_io.py` modification times on each request and reloads them via `importlib.reload()` while preserving the heavy `_base` singleton in memory.
+  - `Base.refresh_catalog()` scans `WORKSPACE_DIR` for any `<Breed>_Complete_Blank.stl` + `<Breed>_Lid.stl` files on every `/api/status`, `/api/preview`, and `/api/engrave` call, tracking `(st_mtime_ns, st_size)` so newly deployed or overwritten blanks from `blank-generator`'s **Send to Customizer** button appear immediately on browser refresh or tab focus without restarting `:8000`.
 
 ---
 

@@ -18,9 +18,15 @@
   input[type="text"] { font-size:18px; letter-spacing:1px; }
   .count { font-size:12px; color:var(--muted); text-align:right; margin-top:4px; }
   .slider-box { background:#181b21; border:1px solid #2e333e; border-radius:10px; padding:12px 14px; display:flex; flex-direction:column; gap:8px; }
-  .slider-head { display:flex; justify-content:space-between; align-items:baseline; }
+  .slider-head { display:flex; justify-content:space-between; align-items:center; gap:8px; }
   .slider-title { font-size:13px; color:var(--muted); }
   .slider-val { font-size:15px; font-weight:600; color:var(--text); }
+  .weight-inline { display:inline-flex; align-items:baseline; gap:4px; font-size:15px; font-weight:600; color:var(--text); }
+  #weightInput { width:58px; padding:2px 5px; font-size:15px; font-weight:600; text-align:right; color:var(--text);
+                 background:#121419; border:1px solid #343946; border-radius:5px; font-family:inherit;
+                 appearance:textfield; -moz-appearance:textfield; }
+  #weightInput::-webkit-outer-spin-button, #weightInput::-webkit-inner-spin-button { -webkit-appearance:none; margin:0; }
+  #weightInput:hover, #weightInput:focus { border-color:var(--accent); outline:none; }
   input[type="range"] { width:100%; accent-color:var(--accent); cursor:pointer; margin:2px 0; }
   .cap-grid { display:grid; grid-template-columns: 1fr 1fr; gap:8px; margin-top:2px; }
   .cap-card { background:#121419; border:1px solid #282c36; border-radius:7px; padding:7px 10px; }
@@ -65,9 +71,12 @@
   <div class="slider-box">
     <div class="slider-head">
       <span class="slider-title">Pet's Live Weight</span>
-      <span class="slider-val" id="weightReadout">4.5 kg / 9.9 lbs</span>
+      <span class="slider-val weight-inline" id="weightReadout">
+        <input type="number" id="weightInput" min="1.0" max="75.0" step="0.1" value="4.5" aria-label="Pet's live weight in kg">
+        <span>kg / <span id="lbsReadout">9.9 lbs</span></span>
+      </span>
     </div>
-    <input type="range" id="weightSlider" min="1.5" max="12.0" step="0.1" value="4.5">
+    <input type="range" id="weightSlider" min="1.0" max="75.0" step="0.1" value="4.5">
     <div class="cap-grid">
       <div class="cap-card">
         <div class="cap-label">Urn Capacity</div>
@@ -118,11 +127,13 @@ import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { STLLoader } from "three/addons/loaders/STLLoader.js";
 
 const $ = (id) => document.getElementById(id);
-const input = $("text"), modelSelect = $("modelSelect"), weightSlider = $("weightSlider"), status = $("status");
+const input = $("text"), modelSelect = $("modelSelect"), weightSlider = $("weightSlider"), weightInput = $("weightInput"), lbsReadout = $("lbsReadout"), status = $("status");
 const previewBtn = $("previewBtn");
 const downloadBothBtn = $("downloadBothBtn"), downloadModelBtn = $("downloadModelBtn"), downloadLidBtn = $("downloadLidBtn");
 
 let mlPerKg = 44.0;
+let minWeightKg = 1.0;
+let maxWeightKg = 75.0;
 const ML_PER_FL_OZ = 29.5735;
 
 const MODEL_SPECS = {
@@ -133,6 +144,7 @@ const MODEL_SPECS = {
     origHeightMm: 145.11,
     lidOrigDiamMm: 64.61,
     lidOrigHeightMm: 8.78,
+    typicalWeightKg: 4.5,
     camTargetZ: 50,
   },
   scottish_fold: {
@@ -142,6 +154,7 @@ const MODEL_SPECS = {
     origHeightMm: 149.48,
     lidOrigDiamMm: 64.61,
     lidOrigHeightMm: 8.78,
+    typicalWeightKg: 4.5,
     camTargetZ: 52,
   },
   siberian: {
@@ -151,6 +164,7 @@ const MODEL_SPECS = {
     origHeightMm: 137.63,
     lidOrigDiamMm: 64.61,
     lidOrigHeightMm: 8.78,
+    typicalWeightKg: 6.0,
     camTargetZ: 48,
   },
   sphynx: {
@@ -160,6 +174,7 @@ const MODEL_SPECS = {
     origHeightMm: 163.07,
     lidOrigDiamMm: 64.61,
     lidOrigHeightMm: 8.78,
+    typicalWeightKg: 4.1,
     camTargetZ: 57,
   },
   bengal: {
@@ -169,6 +184,7 @@ const MODEL_SPECS = {
     origHeightMm: 150.47,
     lidOrigDiamMm: 64.61,
     lidOrigHeightMm: 8.78,
+    typicalWeightKg: 5.2,
     camTargetZ: 53,
   },
   siamese: {
@@ -178,6 +194,7 @@ const MODEL_SPECS = {
     origHeightMm: 158.65,
     lidOrigDiamMm: 64.61,
     lidOrigHeightMm: 8.78,
+    typicalWeightKg: 3.8,
     camTargetZ: 56,
   },
   norwegian: {
@@ -187,6 +204,7 @@ const MODEL_SPECS = {
     origHeightMm: 133.11,
     lidOrigDiamMm: 64.61,
     lidOrigHeightMm: 8.78,
+    typicalWeightKg: 6.2,
     camTargetZ: 47,
   },
   maine_coon: {
@@ -196,6 +214,7 @@ const MODEL_SPECS = {
     origHeightMm: 151.82,
     lidOrigDiamMm: 64.61,
     lidOrigHeightMm: 8.78,
+    typicalWeightKg: 7.5,
     camTargetZ: 53,
   },
   base: {
@@ -205,21 +224,30 @@ const MODEL_SPECS = {
     origHeightMm: 11.80,
     lidOrigDiamMm: 64.61,
     lidOrigHeightMm: 8.78,
+    typicalWeightKg: 4.5,
     camTargetZ: 6,
   },
 };
 
 let previewLoadedScale = null;
 let previewLoadedModel = null;
+const knownModelIds = new Set();
 
 function getSpec(model) {
   return MODEL_SPECS[model] || MODEL_SPECS.cat;
 }
 
+function clampWeightKg(val) {
+  if (String(val ?? "").trim() === "") return getSpec(modelSelect.value).typicalWeightKg || 4.5;
+  const n = Number(val);
+  if (!Number.isFinite(n)) return getSpec(modelSelect.value).typicalWeightKg || 4.5;
+  return Math.min(maxWeightKg, Math.max(minWeightKg, n));
+}
+
 function computeSizing() {
   const model = modelSelect.value;
   const spec = getSpec(model);
-  const wKg = parseFloat(weightSlider.value);
+  const wKg = clampWeightKg(weightSlider.value);
   const wLbs = wKg * 2.20462;
   const capMl = wKg * mlPerKg;
   const capOz = capMl / ML_PER_FL_OZ;
@@ -227,10 +255,18 @@ function computeSizing() {
   return { wKg, wLbs, capMl, capOz, scale, spec };
 }
 
-function updateSliderReadout() {
+function setWeightKg(val, syncInputText = true) {
+  const clamped = clampWeightKg(val);
+  weightSlider.value = clamped.toFixed(1);
+  if (syncInputText) weightInput.value = clamped.toFixed(1);
+  updateSliderReadout(false);
+}
+
+function updateSliderReadout(syncInput = false) {
   const { wKg, wLbs, capMl, capOz, scale, spec } = computeSizing();
   const model = modelSelect.value;
-  $("weightReadout").textContent = `${wKg.toFixed(1)} kg / ${wLbs.toFixed(1)} lbs`;
+  if (syncInput) weightInput.value = wKg.toFixed(1);
+  lbsReadout.textContent = `${wLbs.toFixed(1)} lbs`;
   $("capReadout").textContent = `${Math.round(capMl)} mL · ${capOz.toFixed(1)} fl oz`;
   $("scaleReadout").textContent = `${(scale * 100).toFixed(1)}% scale`;
   const urnDiam = (spec.origDiamMm * scale).toFixed(1);
@@ -244,6 +280,12 @@ function updateSliderReadout() {
     const rel = scale / previewLoadedScale;
     mesh.scale.set(rel, rel, rel);
   }
+}
+
+function applyBreedTypicalWeight(model) {
+  const spec = getSpec(model);
+  setWeightKg(spec.typicalWeightKg || 4.5, true);
+  setCameraForModel(model);
 }
 
 // ---------- 3D view (Z up, like a slicer)
@@ -305,15 +347,39 @@ function showStl(buffer, model, loadedScale) {
 function setStatus(msg, err = false) { status.textContent = msg; status.className = err ? "err" : ""; }
 function busy(b) {
   previewBtn.disabled = downloadBothBtn.disabled = downloadModelBtn.disabled = downloadLidBtn.disabled = b;
-  input.disabled = modelSelect.disabled = weightSlider.disabled = b;
+  input.disabled = modelSelect.disabled = weightSlider.disabled = weightInput.disabled = b;
 }
 input.addEventListener("input", () => { $("count").textContent = input.value.length; });
 input.addEventListener("keydown", (e) => { if (e.key === "Enter") preview(); });
-weightSlider.addEventListener("input", updateSliderReadout);
+weightSlider.addEventListener("input", () => updateSliderReadout(true));
 weightSlider.addEventListener("change", () => { if (input.value.trim()) preview(); });
+weightInput.addEventListener("input", () => {
+  const v = parseFloat(weightInput.value);
+  if (Number.isFinite(v) && v >= minWeightKg && v <= maxWeightKg) {
+    weightSlider.value = String(v);
+    updateSliderReadout(false);
+  }
+});
+let actionBtnPointerDown = false;
+for (const btn of [previewBtn, downloadBothBtn, downloadModelBtn, downloadLidBtn]) {
+  btn.addEventListener("pointerdown", () => { actionBtnPointerDown = true; });
+  btn.addEventListener("pointercancel", () => { actionBtnPointerDown = false; });
+}
+window.addEventListener("pointerup", () => { setTimeout(() => { actionBtnPointerDown = false; }, 0); });
+
+weightInput.addEventListener("change", () => {
+  setWeightKg(weightInput.value, true);
+  if (!actionBtnPointerDown && input.value.trim()) preview();
+});
+weightInput.addEventListener("keydown", (e) => {
+  if (e.key === "Enter") {
+    e.preventDefault();
+    setWeightKg(weightInput.value, true);
+    if (input.value.trim()) preview();
+  }
+});
 modelSelect.addEventListener("change", () => {
-  updateSliderReadout();
-  setCameraForModel(modelSelect.value);
+  applyBreedTypicalWeight(modelSelect.value);
   if (input.value.trim()) preview();
 });
 
@@ -382,19 +448,33 @@ downloadBothBtn.onclick = () => download("model_and_lid");
 downloadModelBtn.onclick = () => download("model_only");
 downloadLidBtn.onclick = () => download("lid_only");
 
-function syncModelsFromStatus(s) {
+function syncModelsFromStatus(s, isInitial = false) {
   if (typeof s.mlPerKg === "number" && Number.isFinite(s.mlPerKg) && s.mlPerKg > 0) mlPerKg = s.mlPerKg;
-  if (typeof s.minWeightKg === "number") weightSlider.min = String(s.minWeightKg);
-  if (typeof s.maxWeightKg === "number") weightSlider.max = String(s.maxWeightKg);
-  if (typeof s.defaultWeightKg === "number") weightSlider.value = String(s.defaultWeightKg);
+  if (typeof s.minWeightKg === "number") {
+    minWeightKg = s.minWeightKg;
+    weightSlider.min = String(s.minWeightKg);
+    weightInput.min = String(s.minWeightKg);
+  }
+  if (typeof s.maxWeightKg === "number") {
+    maxWeightKg = s.maxWeightKg;
+    weightSlider.max = String(s.maxWeightKg);
+    weightInput.max = String(s.maxWeightKg);
+  }
   if (typeof s.maxChars === "number" && s.maxChars > 0) {
     input.maxLength = s.maxChars;
     $("maxChars").textContent = String(s.maxChars);
   }
   if (!Array.isArray(s.models) || s.models.length === 0) return;
+
   const current = modelSelect.value;
+  let newlyAddedId = null;
   modelSelect.replaceChildren();
+  const incomingIds = new Set();
   for (const m of s.models) {
+    incomingIds.add(m.id);
+    if (!isInitial && m.id !== "base" && !knownModelIds.has(m.id)) {
+      newlyAddedId = m.id;
+    }
     MODEL_SPECS[m.id] = {
       ...(MODEL_SPECS[m.id] || {}),
       label: m.label,
@@ -403,6 +483,7 @@ function syncModelsFromStatus(s) {
       origHeightMm: m.origHeightMm,
       lidOrigDiamMm: m.lidOrigDiamMm,
       lidOrigHeightMm: m.lidOrigHeightMm,
+      typicalWeightKg: typeof m.typicalWeightKg === "number" ? m.typicalWeightKg : 4.5,
       camTargetZ: m.id === "base" ? 6 : Math.round((m.origHeightMm || 145) * 0.35),
     };
     const opt = document.createElement("option");
@@ -411,15 +492,49 @@ function syncModelsFromStatus(s) {
     if (m.id === current) opt.selected = true;
     modelSelect.appendChild(opt);
   }
-  updateSliderReadout();
+  knownModelIds.clear();
+  for (const id of incomingIds) knownModelIds.add(id);
+
+  if (isInitial) {
+    const urlModel = new URLSearchParams(window.location.search).get("model");
+    if (urlModel && incomingIds.has(urlModel)) {
+      modelSelect.value = urlModel;
+    }
+    applyBreedTypicalWeight(modelSelect.value);
+  } else if (newlyAddedId) {
+    modelSelect.value = newlyAddedId;
+    applyBreedTypicalWeight(newlyAddedId);
+    if (input.value.trim()) preview();
+  } else {
+    updateSliderReadout(true);
+  }
 }
+
+let isReady = false;
+let refreshInFlight = false;
+async function refreshCatalogSilently() {
+  if (!isReady || modelSelect.disabled || refreshInFlight) return;
+  refreshInFlight = true;
+  try {
+    const res = await fetch("/api/status", { cache: "no-store" });
+    if (!res.ok) return;
+    const s = await res.json();
+    if (s.ready && !s.error) syncModelsFromStatus(s, false);
+  } catch {} finally {
+    refreshInFlight = false;
+  }
+}
+window.addEventListener("focus", refreshCatalogSilently);
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible") refreshCatalogSilently();
+});
 
 // Wait until the server has loaded all models
 busy(true);
 let pollFailures = 0;
 (async function poll() {
   try {
-    const res = await fetch("/api/status");
+    const res = await fetch("/api/status", { cache: "no-store" });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const s = await res.json();
     pollFailures = 0;
@@ -428,7 +543,8 @@ let pollFailures = 0;
       return;
     }
     if (s.ready) {
-      syncModelsFromStatus(s);
+      isReady = true;
+      syncModelsFromStatus(s, true);
       busy(false);
       setStatus("Ready. Choose a model, adjust weight, enter a name, and click Preview Model & Lid.");
       input.focus();

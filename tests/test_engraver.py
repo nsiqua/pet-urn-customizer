@@ -37,11 +37,12 @@ def _assert_valid_binary_stl(tc: unittest.TestCase, data: bytes) -> int:
 
 def _build_synthetic_base_records() -> np.ndarray:
     profile = np.array([
-        [26.50, -5.80],
+        [29.78, -5.80],
         [49.68, -5.80],
         [49.68, 4.70],
         [48.38, 6.00],
-        [26.50, 6.00],
+        [29.92, 6.00],
+        [29.78, 5.86],
     ])
     man = m3d.Manifold.revolve(m3d.CrossSection([profile], m3d.FillRule.NonZero), 48)
     return stl_io.manifold_to_records(man)
@@ -359,6 +360,154 @@ class TestEngraverServerAPI(unittest.TestCase):
             for raw in bad_json_bodies:
                 code, _, data = self._req_raw("POST", "/api/engrave", raw)
                 self.assertEqual(code, 400, f"expected 400 for {raw!r}, got {code}: {data!r}")
+
+    def test_hot_discovery_overwrite_and_removal_without_restart(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            base_rec = TestEngraverMultiModelAndLid.base_rec
+            base_placed = TestEngraverMultiModelAndLid.base_placed
+            lid_rec = TestEngraverMultiModelAndLid.lid_rec
+
+            base_stl = root / "Base with Screw2.stl"
+            _write_binary_stl(base_stl, base_rec, "Synthetic Base")
+            lid_stl = root / "Scottish_Fold_Lid.stl"
+            _write_binary_stl(lid_stl, lid_rec, "LIDv1|scale=1.0000|clr=0.00|breed=Scottish_Fold")
+            sf_body = _build_synthetic_cat_body_records(face_deg=-40.9)
+            sf_stl = root / "Scottish_Fold_Complete_Blank.stl"
+            _write_binary_stl(
+                sf_stl,
+                np.concatenate([sf_body, base_placed]),
+                f"BLANKv1|cap_ml=507.7|face_deg=-40.9|body_tris={len(sf_body)}|base_tris={len(base_placed)}",
+            )
+
+            live_base = engraver.Base(
+                base_stl, root / "Domestic_Shorthair_Complete_Blank.stl", sf_stl, lid_stl,
+                max_cached_breeds=1, auto_discover=True,
+            )
+            with mock.patch.object(engraver, "_base", live_base), mock.patch.object(
+                engraver, "get_base", return_value=live_base
+            ), mock.patch.object(server, "_current_engraver", return_value=engraver):
+                code, hdrs, body0 = self._req("GET", "/api/status")
+                self.assertEqual(code, 200)
+                self.assertEqual(hdrs.get("Cache-Control"), "no-store")
+                st0 = json.loads(body0)
+                self.assertEqual([m["id"] for m in st0["models"]], ["scottish_fold", "base"])
+
+                # Simulate clicking "Send to Customizer" for Dachshund while server is already running
+                dach_body = _build_synthetic_cat_body_records(face_deg=-58.2)
+                dach_stl = root / "Dachshund_Complete_Blank.stl"
+                dach_lid = root / "Dachshund_Lid.stl"
+                _write_binary_stl(
+                    dach_stl,
+                    np.concatenate([dach_body, base_placed]),
+                    f"BLANKv1|cap_ml=152.4|face_deg=-58.2|body_tris={len(dach_body)}|base_tris={len(base_placed)}",
+                )
+                _write_binary_stl(dach_lid, _build_synthetic_lid_records(radius=33.0, height=8.78, segments=28), "LIDv1")
+
+                code, _, body1 = self._req("GET", "/api/status")
+                st1 = json.loads(body1)
+                by_id = {m["id"]: m for m in st1["models"]}
+                self.assertIn("dachshund", by_id)
+                self.assertEqual(by_id["dachshund"]["label"], "Dachshund Dog Urn (Complete)")
+                self.assertAlmostEqual(by_id["dachshund"]["origCapacityMl"], 152.4, places=1)
+                self.assertAlmostEqual(by_id["dachshund"]["lidOrigDiamMm"], 66.0, delta=0.2)
+                self.assertIn("dachshund", st1["loadedBreeds"])
+
+                # Preview and full download on the hot-discovered Dachshund model
+                code, p_hdrs, stl_prev = self._req(
+                    "POST", "/api/preview", {"text": "Loki", "model": "dachshund", "weightKg": 4.5}
+                )
+                self.assertEqual(code, 200)
+                self.assertEqual(p_hdrs.get("X-Model"), "dachshund")
+                _assert_valid_binary_stl(self, stl_prev)
+
+                code, dl_hdrs, stl_dl = self._req(
+                    "POST", "/api/engrave",
+                    {"text": "Loki", "model": "dachshund", "weightKg": 4.5, "exportMode": "model_and_lid"},
+                )
+                self.assertEqual(code, 200)
+                self.assertEqual(dl_hdrs.get("X-Filename"), "Dachshund_Urn_With_Lid_Loki_4.5kg.stl")
+                _assert_valid_binary_stl(self, stl_dl)
+
+                # Overwrite Dachshund_Complete_Blank.stl with new capacity (188.0 mL) -> cache invalidates immediately
+                _write_binary_stl(
+                    dach_stl,
+                    np.concatenate([dach_body, base_placed, dach_body[:2]]),
+                    f"BLANKv1|cap_ml=188.0|face_deg=-58.2|body_tris={len(dach_body) + 2}|base_tris={len(base_placed)}",
+                )
+                code, _, body2 = self._req("GET", "/api/status")
+                st2 = json.loads(body2)
+                by_id2 = {m["id"]: m for m in st2["models"]}
+                self.assertAlmostEqual(by_id2["dachshund"]["origCapacityMl"], 188.0, places=1)
+
+                # Concurrent status + preview stress under simultaneous file writes
+                errors: list[Exception] = []
+
+                def _worker(tid: int) -> None:
+                    try:
+                        for i in range(10):
+                            if tid % 2 == 0 or i % 3 != 0:
+                                sc, _, sb = self._req("GET", "/api/status")
+                                self.assertEqual(sc, 200)
+                                self.assertIn("models", json.loads(sb))
+                            else:
+                                pc, _, pb = self._req(
+                                    "POST", "/api/preview",
+                                    {"text": "Loki", "model": "scottish_fold", "weightKg": 4.5},
+                                )
+                                self.assertEqual(pc, 200)
+                                _assert_valid_binary_stl(self, pb)
+                    except Exception as exc:  # pragma: no cover
+                        errors.append(exc)
+
+                threads = [threading.Thread(target=_worker, args=(i,)) for i in range(6)]
+                for th in threads:
+                    th.start()
+                for cap_val in (165.0, 172.5, 188.0):
+                    _write_binary_stl(
+                        dach_stl,
+                        np.concatenate([dach_body, base_placed, dach_body[:2]]),
+                        f"BLANKv1|cap_ml={cap_val}|face_deg=-58.2|body_tris={len(dach_body) + 2}|base_tris={len(base_placed)}",
+                    )
+                for th in threads:
+                    th.join()
+                self.assertEqual(errors, [])
+
+                # Verify hot-discovered Dachshund includes typicalWeightKg (9.5 kg) and catalog typical weights
+                self.assertAlmostEqual(by_id["dachshund"]["typicalWeightKg"], 9.5)
+                self.assertAlmostEqual(by_id["scottish_fold"]["typicalWeightKg"], 4.5)
+
+                # Remove file -> disappears cleanly from catalog
+                dach_stl.unlink()
+                code, _, body3 = self._req("GET", "/api/status")
+                st3 = json.loads(body3)
+                self.assertNotIn("dachshund", {m["id"] for m in st3["models"]})
+
+    def test_lid_flipped_for_printing_and_weight_range_and_ui_controls(self) -> None:
+        # Build asymmetric lid like `Bolt Flat (fixed).stl`: handle pocket faces DOWN at Z=0..6, flat face at Z=8.78
+        outer = m3d.Manifold.cylinder(8.78, 32.3, 32.3, circular_segments=32)
+        pocket = m3d.Manifold.cylinder(6.0, 22.0, 22.0, circular_segments=24).translate([0.0, 0.0, -0.1])
+        asym_lid = (outer - pocket).translate([128.0, 128.0, 0.0])
+        with tempfile.TemporaryDirectory() as tmpdir:
+            lid_p = Path(tmpdir) / "Asym_Lid.stl"
+            _write_binary_stl(lid_p, stl_io.manifold_to_records(asym_lid), "Asym Lid")
+            loaded = TestEngraverMultiModelAndLid.synth_base._load_lid(lid_p)
+        rec = loaded["records"]
+        z_centers = rec["v"][:, :, 2].mean(axis=1)
+        nz = rec["n"][:, 2]
+        # After 180-deg print flip: solid flat base sits at Z=0 (nz < -0.9), open pocket sits at Z=8.78!
+        flat_bottom_tris = int(((z_centers < 0.05) & (nz < -0.9)).sum())
+        pocket_floor_up = int(((np.abs(z_centers - 2.78) < 0.2) & (nz > 0.9)).sum())
+        self.assertGreater(flat_bottom_tris, 20)
+        self.assertGreater(pocket_floor_up, 10)
+        self.assertAlmostEqual(float(rec["v"][:, :, 2].min()), 0.0, places=4)
+
+        # Verify 1.0 - 75.0 kg weight bounds and typical weight lookups
+        self.assertAlmostEqual(engraver.sizing_for_weight(1.0, 455.7)["capacityMl"], 44.0)
+        self.assertAlmostEqual(engraver.sizing_for_weight(75.0, 455.7)["capacityMl"], 3300.0)
+        self.assertAlmostEqual(engraver.lookup_typical_weight_kg("rottweiler"), 48.0)
+        self.assertAlmostEqual(engraver.lookup_typical_weight_kg("poodle"), 23.0)
+        self.assertIn('id="weightInput"', (engraver.WORKSPACE_DIR / "index.html").read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

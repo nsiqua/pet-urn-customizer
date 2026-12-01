@@ -26,8 +26,12 @@ HOST, PORT = "127.0.0.1", 8000
 MAX_BODY_BYTES = 1024 * 1024
 INDEX = Path(__file__).with_name("index.html")
 ENGR_FILE = Path(__file__).with_name("engraver.py")
+CAT_FILE = Path(__file__).with_name("catalog.py")
+STL_FILE = Path(__file__).with_name("stl_io.py")
 ERROR_LOG = Path(__file__).with_name("server_error.log")
 _engr_mtime = ENGR_FILE.stat().st_mtime
+_cat_mtime = CAT_FILE.stat().st_mtime if CAT_FILE.exists() else 0.0
+_stl_mtime = STL_FILE.stat().st_mtime if STL_FILE.exists() else 0.0
 _RELOAD_LOCK = threading.Lock()
 _BASE_LOCK = engraver._LOCK
 _load_error: str | None = None
@@ -55,19 +59,18 @@ def _backfill_base(cached_base: Any, eng: types.ModuleType) -> Any:
     cached_base.preview = cached_base._preview_shape()
     if not hasattr(cached_base, "lids"):
         cached_base._init_lids(eng.LID_STL)
-    eff_models = {k: eng.MODEL_SPECS[k]["stl_path"] for k in eng.BREED_KEYS}
-    if not hasattr(cached_base, "_breed_meta") or getattr(cached_base, "_model_paths", None) != eff_models:
-        cached_base._init_lids(eng.LID_STL)
-        cached_base._init_cat_models(eff_models)
+    cached_base.refresh_catalog()
     return cached_base
 
 
 def _current_engraver() -> types.ModuleType:
-    """Reload `engraver.py` if modified on disk, preserving cached `_base` and `_LOCK`."""
-    global _engr_mtime
+    """Reload `engraver.py` / `catalog.py` / `stl_io.py` if modified, preserving `_base` and `_LOCK`."""
+    global _engr_mtime, _cat_mtime, _stl_mtime
     with _RELOAD_LOCK:
         mtime = ENGR_FILE.stat().st_mtime
-        if mtime != _engr_mtime:
+        c_mtime = CAT_FILE.stat().st_mtime if CAT_FILE.exists() else 0.0
+        s_mtime = STL_FILE.stat().st_mtime if STL_FILE.exists() else 0.0
+        if mtime != _engr_mtime or c_mtime != _cat_mtime or s_mtime != _stl_mtime:
             with _BASE_LOCK:
                 cached_base = engraver._base
                 importlib.reload(engraver)
@@ -76,7 +79,9 @@ def _current_engraver() -> types.ModuleType:
                     cached_base = _backfill_base(cached_base, engraver)
                 engraver._base = cached_base
                 _engr_mtime = mtime
-                logger.info("[server] reloaded engraver.py")
+                _cat_mtime = c_mtime
+                _stl_mtime = s_mtime
+                logger.info("[server] reloaded engraver.py + catalog.py + stl_io.py")
         return engraver
 
 
@@ -88,7 +93,9 @@ def _format_download_filename(
     sizing: dict[str, Any],
 ) -> str:
     """Build a sanitized ASCII-safe STL filename matching the requested export mode."""
-    prefix = eng.MODEL_SPECS[model]["file_prefix"]
+    base = eng._base
+    spec = (base.get_spec(model) if base is not None and hasattr(base, "get_spec") else None) or eng.MODEL_SPECS[model]
+    prefix = spec["file_prefix"]
     w_tag = f"{sizing['weightKg']:g}kg"
     if export_mode == "lid_only":
         if not clean_name.strip():
@@ -159,7 +166,7 @@ class Handler(BaseHTTPRequestHandler):
         path = urllib.parse.urlsplit(self.path).path
         if path in ("/", "/index.html"):
             try:
-                return self._send(200, INDEX.read_bytes(), "text/html; charset=utf-8")
+                return self._send(200, INDEX.read_bytes(), "text/html; charset=utf-8", {"Cache-Control": "no-store"})
             except OSError:
                 logger.exception("[server] failed to read index.html")
                 return self._error(500, "Failed to load UI asset.")
@@ -167,10 +174,19 @@ class Handler(BaseHTTPRequestHandler):
             eng = _current_engraver()
             base = eng._base
             ready = base is not None
-            cat_models = getattr(base, "cat_models", {}) if ready else {}
-            breed_meta = getattr(base, "_breed_meta", {}) if ready else {}
-            avail_breeds = set(breed_meta.keys()) | set(cat_models.keys())
-            lids = getattr(base, "lids", {}) if ready else {}
+            snap = (
+                base.get_status_snapshot()
+                if ready and hasattr(base, "get_status_snapshot")
+                else {
+                    "models": base.get_model_catalog() if ready else [],
+                    "avail_breeds": set(),
+                    "cached_breeds": [],
+                    "loaded_lids": [],
+                    "has_lid": False,
+                }
+            )
+            models = snap["models"]
+            avail_breeds = snap["avail_breeds"]
             return self._send(
                 200,
                 json.dumps({
@@ -184,11 +200,11 @@ class Handler(BaseHTTPRequestHandler):
                     "hasSiamese": "siamese" in avail_breeds,
                     "hasNorwegian": "norwegian" in avail_breeds,
                     "hasMaineCoon": "maine_coon" in avail_breeds,
-                    "hasLid": bool(ready and getattr(base, "has_lid", False)),
-                    "loadedBreeds": [k for k in eng.BREED_KEYS if k in avail_breeds],
-                    "cachedBreeds": list(cat_models.keys()),
-                    "loadedLids": list(lids.keys()),
-                    "models": base.get_model_catalog() if ready else [],
+                    "hasLid": snap["has_lid"],
+                    "loadedBreeds": [m["id"] for m in models if m["id"] != "base"],
+                    "cachedBreeds": snap["cached_breeds"],
+                    "loadedLids": snap["loaded_lids"],
+                    "models": models,
                     "maxChars": eng.MAX_CHARS,
                     "defaultWeightKg": eng.DEFAULT_WEIGHT_KG,
                     "minWeightKg": eng.MIN_WEIGHT_KG,
@@ -197,6 +213,7 @@ class Handler(BaseHTTPRequestHandler):
                     "origCapacityMl": eng.ORIG_CAPACITY_ML,
                 }).encode("utf-8"),
                 "application/json",
+                {"Cache-Control": "no-store"},
             )
         self._error(404, "Not found")
 

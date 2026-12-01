@@ -271,3 +271,163 @@ def decimate_for_preview(records: np.ndarray, grid: float = 0.85) -> np.ndarray:
     rec["n"] = _compute_normals(tri_v)
     rec["v"] = tri_v
     return rec
+
+
+def flip_lid_for_printing(rec: np.ndarray) -> np.ndarray:
+    """Flip a screw-cover lid 180 deg around X so its flat inner face rests on Z=0 and the finger handle faces +Z."""
+    if len(rec) == 0:
+        return rec.copy()
+    out = rec.copy()
+    v = out["v"].reshape(-1, 3)
+    ymin, ymax = float(v[:, 1].min()), float(v[:, 1].max())
+    zmax = float(v[:, 2].max())
+    out["v"][:, :, 1] = np.float32(ymin + ymax) - out["v"][:, :, 1]
+    out["v"][:, :, 2] = np.float32(zmax) - out["v"][:, :, 2]
+    out["n"] = _compute_normals(out["v"]).astype(np.float32)
+    return out
+
+
+def build_fallback_lid_records(diam_mm: float = 64.612, height_mm: float = 8.78) -> np.ndarray:
+    """Build a watertight plug proxy matching `Scottish_Fold_Lid.stl` centered at (128, 128)."""
+    disc = m3d.Manifold.cylinder(
+        height=height_mm,
+        radius_low=diam_mm * 0.5,
+        radius_high=diam_mm * 0.5,
+        circular_segments=64,
+    ).translate([128.0, 128.0, 0.0])
+    return manifold_to_records(disc)
+
+
+def cluster_ear_tips(top: np.ndarray) -> np.ndarray | None:
+    """Locate the two highest XY cluster extrema (ear tips) from top vertices."""
+    span_xy = top[:, :2].max(axis=0) - top[:, :2].min(axis=0)
+    axis = 0 if span_xy[0] >= span_xy[1] else 1
+    c = np.array([top[top[:, axis].argmin(), :2], top[top[:, axis].argmax(), :2]])
+    lab = np.zeros(len(top), dtype=np.int64)
+    for _ in range(30):
+        lab = np.argmin(((top[:, None, :2] - c[None]) ** 2).sum(-1), axis=1)
+        if np.any(lab == 0) and np.any(lab == 1):
+            c = np.array([top[lab == k, :2].mean(0) for k in range(2)])
+    if not (np.any(lab == 0) and np.any(lab == 1)):
+        return None
+    return np.array([top[lab == k][top[lab == k][:, 2].argmax()] for k in range(2)])
+
+
+def detect_pet_symmetry(
+    body_records: np.ndarray,
+    r_outer: float,
+    header_face_deg: float | None = None,
+) -> tuple[float, float, float, float]:
+    """Compute height and facial symmetry ray so text centers directly under the pet's face."""
+    v0 = body_records["v"][:, 0, :].astype(np.float64)
+    v0[:, 0] -= 128.0
+    v0[:, 1] -= 128.0
+    z = v0[:, 2]
+    orig_height = float(z.max())
+    top = v0[z > orig_height - 12.0]
+    tips = cluster_ear_tips(top) if len(top) >= 4 else None
+    if tips is None:
+        deg = float(header_face_deg or 0.0)
+        rad = float(np.radians(deg))
+        return orig_height, deg, rad, rad
+
+    mid = tips.mean(0)
+    ear_vec = tips[1, :2] - tips[0, :2]
+    ear_norm = float(np.linalg.norm(ear_vec))
+    if ear_norm < 1e-4:
+        deg = float(header_face_deg or 0.0)
+        rad = float(np.radians(deg))
+        return orig_height, deg, rad, rad
+
+    n = np.array([-ear_vec[1] / ear_norm, ear_vec[0] / ear_norm])
+    forehead = v0[(z > orig_height * 0.68) & (z < orig_height * 0.88), :2]
+    if len(forehead) > 0 and (forehead @ n).max() < (forehead @ (-n)).max():
+        n = -n
+
+    b_coef = float(mid[:2] @ n)
+    c_coef = float(mid[:2] @ mid[:2] - r_outer ** 2)
+    hit = mid[:2] + (-b_coef + np.sqrt(max(0.0, b_coef * b_coef - c_coef))) * n
+    face_deg = float(np.degrees(np.arctan2(n[1], n[0])))
+    if header_face_deg is not None:
+        ang_diff = abs(((face_deg - float(header_face_deg) + 180.0) % 360.0) - 180.0)
+        if ang_diff > 30.0:
+            deg = float(header_face_deg)
+            rad = float(np.radians(deg))
+            return orig_height, deg, rad, rad
+    text_rad = float(np.arctan2(hit[1], hit[0]))
+    return orig_height, face_deg, text_rad, text_rad
+
+
+def assemble_preview_stl(
+    base: Any,
+    model: str,
+    cat_spec: dict[str, Any] | None,
+    base_rec: np.ndarray,
+    text: str,
+    sizing: dict[str, Any],
+) -> tuple[bytearray, int]:
+    """Assemble fast combined Model + Lid preview STL centered near build-plate origin."""
+    s = float(sizing["scale"])
+    urn_x, lid_x = -22.0 * s, 70.0 * s
+    if cat_spec is not None:
+        base_cat = transform_base_records_to_cat_space(
+            base_rec, z_shift=base.cat_z_shift, xy_shift=(0.0, 0.0), scale_factor=s
+        )
+        cat_prev = scale_records(
+            cat_spec["preview_records"], scale_factor=s, orig_center_xy=0.0, target_center_xy=(0.0, 0.0)
+        )
+        urn_part = rotate_records_xy(
+            np.concatenate([cat_prev, base_cat]),
+            angle_rad=(np.pi / 2) - cat_spec["text_azimuth_rad"],
+        )
+        urn_part = translate_xy(urn_part, urn_x, 0.0)
+    else:
+        urn_part = ground_and_place_base(base_rec, base.cat_z_shift, (urn_x, 0.0), s)
+
+    lid = base.get_lid_for_model(model)
+    lid_part = scale_records(
+        lid["records"], scale_factor=s, orig_center_xy=lid["center_xy"], target_center_xy=(lid_x, 0.0)
+    )
+    return parts_to_stl_bytes(
+        (urn_part, lid_part), f"Preview {model} + Lid: {text} ({sizing['weightKg']}kg)"
+    )
+
+
+def assemble_full_export_stl(
+    base: Any,
+    model: str,
+    export_mode: str,
+    cat_spec: dict[str, Any] | None,
+    base_rec: np.ndarray,
+    text: str,
+    sizing: dict[str, Any],
+) -> tuple[bytearray, int]:
+    """Assemble full-resolution Model Only or Model + Lid binary STL on build plate."""
+    s = float(sizing["scale"])
+    both = export_mode == "model_and_lid"
+    urn_xy = (128.0 + 20.0 * s, 128.0) if both else (128.0, 128.0)
+    lid_xy = (128.0 - 72.0 * s, 128.0)
+
+    parts: list[np.ndarray] = []
+    if cat_spec is not None:
+        parts.append(
+            scale_records(cat_spec["body_records"], scale_factor=s, orig_center_xy=128.0, target_center_xy=urn_xy)
+        )
+        parts.append(
+            transform_base_records_to_cat_space(base_rec, z_shift=base.cat_z_shift, xy_shift=urn_xy, scale_factor=s)
+        )
+        if len(cat_spec["disc_records"]) > 0:
+            parts.append(
+                scale_records(cat_spec["disc_records"], scale_factor=s, orig_center_xy=128.0, target_center_xy=urn_xy)
+            )
+    elif both:
+        parts.append(ground_and_place_base(base_rec, base.cat_z_shift, urn_xy, s))
+    else:
+        parts.append(scale_records(base_rec, scale_factor=s, orig_center_xy=0.0, target_center_xy=(0.0, 0.0)))
+
+    if both:
+        lid = base.get_lid_for_model(model)
+        parts.append(
+            scale_records(lid["records"], scale_factor=s, orig_center_xy=lid["center_xy"], target_center_xy=lid_xy)
+        )
+    return parts_to_stl_bytes(parts, f"Engraved {model} ({export_mode}): {text} ({sizing['weightKg']}kg)")

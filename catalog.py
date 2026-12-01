@@ -1,0 +1,337 @@
+"""Dynamic `<Breed>_Complete_Blank.stl` & `<Breed>_Lid.stl` catalog discovery for Pet Urn Customizer."""
+from __future__ import annotations
+
+import re
+from pathlib import Path
+from typing import TypedDict
+
+import numpy as np
+
+
+class LidData(TypedDict):
+    records: np.ndarray
+    center_xy: tuple[float, float]
+    orig_diam_mm: float
+    orig_height_mm: float
+    has_real_lid: bool
+
+
+class SizingInfo(TypedDict):
+    weightKg: float
+    weightLbs: float
+    capacityMl: float
+    capacityOz: float
+    origCapacityMl: float
+    scale: float
+    lidDiamMm: float
+    lidHeightMm: float
+
+
+class CatModelData(TypedDict):
+    id: str
+    body_records: np.ndarray
+    disc_records: np.ndarray
+    preview_records: np.ndarray
+    orig_capacity_ml: float
+    orig_diam_mm: float
+    orig_height_mm: float
+    face_azimuth_deg: float
+    text_azimuth_rad: float
+    front_angle: float
+
+
+class ModelSpec(TypedDict):
+    id: str
+    label: str
+    file_prefix: str
+    stl_path: Path
+    lid_path: Path
+    default_cap_ml: float
+    default_diam_mm: float
+    default_height_mm: float
+    is_breed: bool
+
+
+class CatalogItem(TypedDict):
+    id: str
+    label: str
+    available: bool
+    origCapacityMl: float
+    origDiamMm: float
+    origHeightMm: float
+    lidOrigDiamMm: float
+    lidOrigHeightMm: float
+    typicalWeightKg: float
+
+
+DEFAULT_TYPICAL_WEIGHT_KG = 4.5
+
+BREED_TYPICAL_WEIGHTS_KG: dict[str, float] = {
+    # 15 Catalog Cat Breeds + aliases
+    "cat": 4.5, "domestic_shorthair": 4.5, "shorthair": 4.5,
+    "longhair": 4.8, "domestic_longhair": 4.8,
+    "ragdoll": 6.8, "maine_coon": 7.5, "persian": 4.5, "devon_rex": 3.5,
+    "exotic_shorthair": 4.8, "british_shorthair": 5.5, "abyssinian": 3.8,
+    "scottish_fold": 4.5, "siberian": 6.0, "sphynx": 4.1, "bengal": 5.2,
+    "siamese": 3.8, "norwegian": 6.2, "norwegian_forest": 6.2,
+    "birman": 4.8, "russian_blue": 4.5, "oriental_shorthair": 4.0, "oriental": 4.0,
+    "cornish_rex": 3.5, "burmese": 4.5, "american_shorthair": 5.0, "himalayan": 4.5,
+    "chartreux": 5.2, "savannah": 7.0, "manx": 4.5, "tonkinese": 4.2, "somali": 4.2,
+    "turkish_angora": 4.0, "turkish_van": 6.0, "bombay": 4.2, "balinese": 4.0, "munchkin": 3.4,
+    # 15 Catalog Dog Breeds + aliases
+    "french_bulldog": 10.5, "frenchie": 10.5,
+    "labrador": 32.0, "labrador_retriever": 32.0,
+    "golden_retriever": 30.0,
+    "german_shepherd": 34.0,
+    "dachshund": 9.5,
+    "poodle": 23.0, "standard_poodle": 23.0, "miniature_poodle": 6.8, "toy_poodle": 3.2,
+    "beagle": 11.0,
+    "rottweiler": 48.0,
+    "german_shorthaired_pointer": 26.0,
+    "bulldog": 21.5, "english_bulldog": 21.5,
+    "cane_corso": 47.0,
+    "cavalier_king_charles": 7.0, "cavalier": 7.0,
+    "yorkshire_terrier": 2.8, "yorkie": 2.8,
+    "australian_shepherd": 24.0,
+    "doberman": 36.0, "doberman_pinscher": 36.0,
+    "chihuahua": 2.5, "pomeranian": 2.8, "maltese": 3.5, "papillon": 4.0,
+    "havanese": 5.0, "bichon_frise": 5.5, "pekingese": 5.5, "italian_greyhound": 4.5,
+    "jack_russell": 6.5, "miniature_schnauzer": 7.0, "schnauzer": 7.0, "westie": 7.5,
+    "pug": 7.5, "shih_tzu": 6.0, "boston_terrier": 8.0, "shiba_inu": 9.5,
+    "cocker_spaniel": 11.5, "corgi": 12.0, "husky": 23.0, "siberian_husky": 23.0,
+    "boxer": 29.0, "great_dane": 60.0,
+}
+
+
+def lookup_typical_weight_kg(slug: str) -> float:
+    """Return verified veterinary typical adult weight (kg) for a breed slug."""
+    norm = re.sub(r"[^a-z0-9]+", "_", str(slug or "").lower()).strip("_")
+    if norm in BREED_TYPICAL_WEIGHTS_KG:
+        return BREED_TYPICAL_WEIGHTS_KG[norm]
+    if len(norm) >= 3:
+        for key in sorted(BREED_TYPICAL_WEIGHTS_KG.keys(), key=len, reverse=True):
+            if key != "cat" and (key in norm or norm in key):
+                return BREED_TYPICAL_WEIGHTS_KG[key]
+    return DEFAULT_TYPICAL_WEIGHT_KG
+
+
+KNOWN_CAT_SLUGS: frozenset[str] = frozenset({
+    "cat", "domestic_shorthair", "scottish_fold", "siberian", "sphynx", "bengal",
+    "siamese", "norwegian", "norwegian_forest", "maine_coon", "persian", "ragdoll",
+    "british_shorthair", "abyssinian", "birman", "russian_blue", "oriental_shorthair",
+    "oriental", "devon_rex", "cornish_rex", "burmese", "exotic_shorthair",
+    "american_shorthair", "himalayan", "chartreux", "savannah", "manx", "tonkinese",
+    "somali", "turkish_angora", "turkish_van", "bombay", "balinese", "munchkin", "longhair",
+})
+
+KNOWN_DOG_SLUGS: frozenset[str] = frozenset({
+    "dachshund", "french_bulldog", "frenchie", "bulldog", "english_bulldog", "cane_corso",
+    "cavalier_king_charles", "cavalier", "yorkshire_terrier", "yorkie", "australian_shepherd",
+    "doberman", "doberman_pinscher", "labrador", "labrador_retriever", "golden_retriever", "german_shepherd",
+    "poodle", "standard_poodle", "toy_poodle", "miniature_poodle", "beagle", "rottweiler",
+    "german_shorthaired_pointer", "chihuahua", "pomeranian", "maltese", "papillon",
+    "havanese", "bichon_frise", "pekingese", "italian_greyhound", "jack_russell",
+    "miniature_schnauzer", "schnauzer", "westie", "pug", "shih_tzu", "boston_terrier",
+    "shiba_inu", "cocker_spaniel", "corgi", "husky", "siberian_husky", "boxer", "great_dane",
+})
+
+
+def breed_slug_from_stem(raw_stem: str) -> str:
+    """Normalize a `<Breed>` filename stem into a stable lowercase model ID."""
+    slug = re.sub(r"[^a-z0-9]+", "_", raw_stem.lower()).strip("_")
+    if slug in ("domestic_shorthair", "domestic_shorthair_cat"):
+        return "cat"
+    return slug or "custom_urn"
+
+
+def format_breed_label(raw_stem: str, slug: str) -> str:
+    """Build a human-friendly dropdown label (`<Breed> Cat/Dog/Pet Urn (Complete)`)."""
+    pretty = " ".join(part for part in raw_stem.replace("_", " ").replace("-", " ").split())
+    if not pretty:
+        pretty = slug.replace("_", " ").title()
+    elif pretty.islower() or pretty.isupper():
+        pretty = pretty.title()
+    if slug in KNOWN_CAT_SLUGS or "cat" in slug.split("_"):
+        kind = "Cat Urn" if "urn" not in pretty.lower() else ""
+    elif slug in KNOWN_DOG_SLUGS or "dog" in slug.split("_"):
+        kind = "Dog Urn" if "urn" not in pretty.lower() else ""
+    else:
+        kind = "Pet Urn" if "urn" not in pretty.lower() else ""
+    full_title = f"{pretty} {kind}".strip() if kind else pretty
+    return f"{full_title} (Complete)"
+
+
+def build_builtin_specs(workspace_dir: Path, base_stl: Path, default_lid_stl: Path) -> dict[str, ModelSpec]:
+    """Return the canonical built-in model specs (8 core cat breeds + standalone base)."""
+    return {
+        "cat": {
+            "id": "cat",
+            "label": "Domestic Shorthair Cat Urn (Complete)",
+            "file_prefix": "Domestic_Shorthair_Urn",
+            "stl_path": workspace_dir / "Domestic_Shorthair_Complete_Blank.stl",
+            "lid_path": workspace_dir / "Domestic_Shorthair_Lid.stl",
+            "default_cap_ml": 455.7,
+            "default_diam_mm": 100.0,
+            "default_height_mm": 145.11,
+            "is_breed": True,
+        },
+        "scottish_fold": {
+            "id": "scottish_fold",
+            "label": "Scottish Fold Cat Urn (Complete)",
+            "file_prefix": "Scottish_Fold_Urn",
+            "stl_path": workspace_dir / "Scottish_Fold_Complete_Blank.stl",
+            "lid_path": default_lid_stl,
+            "default_cap_ml": 507.7,
+            "default_diam_mm": 100.0,
+            "default_height_mm": 149.48,
+            "is_breed": True,
+        },
+        "siberian": {
+            "id": "siberian",
+            "label": "Siberian Cat Urn (Complete)",
+            "file_prefix": "Siberian_Urn",
+            "stl_path": workspace_dir / "Siberian_Complete_Blank.stl",
+            "lid_path": workspace_dir / "Siberian_Lid.stl",
+            "default_cap_ml": 371.5,
+            "default_diam_mm": 100.0,
+            "default_height_mm": 137.63,
+            "is_breed": True,
+        },
+        "sphynx": {
+            "id": "sphynx",
+            "label": "Sphynx Cat Urn (Complete)",
+            "file_prefix": "Sphynx_Urn",
+            "stl_path": workspace_dir / "Sphynx_Complete_Blank.stl",
+            "lid_path": workspace_dir / "Sphynx_Lid.stl",
+            "default_cap_ml": 275.2,
+            "default_diam_mm": 100.0,
+            "default_height_mm": 163.07,
+            "is_breed": True,
+        },
+        "bengal": {
+            "id": "bengal",
+            "label": "Bengal Cat Urn (Complete)",
+            "file_prefix": "Bengal_Urn",
+            "stl_path": workspace_dir / "Bengal_Complete_Blank.stl",
+            "lid_path": workspace_dir / "Bengal_Lid.stl",
+            "default_cap_ml": 268.7,
+            "default_diam_mm": 100.0,
+            "default_height_mm": 150.47,
+            "is_breed": True,
+        },
+        "siamese": {
+            "id": "siamese",
+            "label": "Siamese Cat Urn (Complete)",
+            "file_prefix": "Siamese_Urn",
+            "stl_path": workspace_dir / "Siamese_Complete_Blank.stl",
+            "lid_path": workspace_dir / "Siamese_Lid.stl",
+            "default_cap_ml": 249.4,
+            "default_diam_mm": 100.0,
+            "default_height_mm": 158.65,
+            "is_breed": True,
+        },
+        "norwegian": {
+            "id": "norwegian",
+            "label": "Norwegian Cat Urn (Complete)",
+            "file_prefix": "Norwegian_Urn",
+            "stl_path": workspace_dir / "Norwegian_Complete_Blank.stl",
+            "lid_path": workspace_dir / "Norwegian_Lid.stl",
+            "default_cap_ml": 353.4,
+            "default_diam_mm": 100.0,
+            "default_height_mm": 133.11,
+            "is_breed": True,
+        },
+        "maine_coon": {
+            "id": "maine_coon",
+            "label": "Maine Coon Cat Urn (Complete)",
+            "file_prefix": "Maine_Coon_Urn",
+            "stl_path": workspace_dir / "Maine_Coon_Complete_Blank.stl",
+            "lid_path": workspace_dir / "Maine_Coon_Lid.stl",
+            "default_cap_ml": 346.6,
+            "default_diam_mm": 100.0,
+            "default_height_mm": 151.82,
+            "is_breed": True,
+        },
+        "base": {
+            "id": "base",
+            "label": "Blank Base Only (with Screw)",
+            "file_prefix": "Base",
+            "stl_path": base_stl,
+            "lid_path": default_lid_stl,
+            "default_cap_ml": 467.2,
+            "default_diam_mm": 99.36,
+            "default_height_mm": 11.80,
+            "is_breed": False,
+        },
+    }
+
+
+def sync_discovered_specs(
+    specs_dict: dict[str, ModelSpec],
+    scan_dir: Path,
+    base_stl: Path,
+    default_lid_stl: Path,
+) -> tuple[str, ...]:
+    """Refresh `specs_dict` in-place with all `<Breed>_Complete_Blank.stl` files in `scan_dir`.
+
+    Preserves canonical built-in ordering first, appends dynamically discovered breeds sorted by
+    label, and keeps `"base"` last so `MappingProxyType(specs_dict)` stays live across callers.
+    """
+    builtins = build_builtin_specs(scan_dir, base_stl, default_lid_stl)
+    base_spec = builtins.pop("base")
+    known_paths = {spec["stl_path"].name.lower() for spec in builtins.values()}
+    known_paths.add("domestic shorthair_complete_blank.stl")
+
+    dynamic: list[ModelSpec] = []
+    if scan_dir.exists() and scan_dir.is_dir():
+        for stl_file in sorted(scan_dir.iterdir(), key=lambda p: p.name.lower()):
+            name_low = stl_file.name.lower()
+            if not stl_file.is_file() or not name_low.endswith("_complete_blank.stl"):
+                continue
+            if name_low in known_paths:
+                continue
+            raw_stem = stl_file.name[: -len("_Complete_Blank.stl")]
+            slug = breed_slug_from_stem(raw_stem)
+            if slug in builtins or slug == "base":
+                continue
+            safe_prefix = re.sub(r"[^A-Za-z0-9_]+", "_", raw_stem).strip("_") or "Custom"
+            dynamic.append({
+                "id": slug,
+                "label": format_breed_label(raw_stem, slug),
+                "file_prefix": f"{safe_prefix}_Urn",
+                "stl_path": stl_file,
+                "lid_path": scan_dir / f"{raw_stem}_Lid.stl",
+                "default_cap_ml": 250.0,
+                "default_diam_mm": 100.0,
+                "default_height_mm": 140.0,
+                "is_breed": True,
+            })
+
+    dynamic.sort(key=lambda item: item["label"].lower())
+    ordered: dict[str, ModelSpec] = dict(builtins)
+    for spec in dynamic:
+        ordered[spec["id"]] = spec
+    ordered["base"] = base_spec
+
+    if list(specs_dict.keys()) != list(ordered.keys()) or specs_dict != ordered:
+        specs_dict.clear()
+        specs_dict.update(ordered)
+    return tuple(k for k, sp in specs_dict.items() if sp["is_breed"])
+
+
+__all__ = [
+    "BREED_TYPICAL_WEIGHTS_KG",
+    "CatalogItem",
+    "CatModelData",
+    "DEFAULT_TYPICAL_WEIGHT_KG",
+    "KNOWN_CAT_SLUGS",
+    "KNOWN_DOG_SLUGS",
+    "LidData",
+    "ModelSpec",
+    "SizingInfo",
+    "breed_slug_from_stem",
+    "build_builtin_specs",
+    "format_breed_label",
+    "lookup_typical_weight_kg",
+    "sync_discovered_specs",
+]

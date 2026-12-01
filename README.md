@@ -1,7 +1,8 @@
 # Pet Urn Customizer
 
 Local web app that engraves custom text into the curved base of 3D-printable Pet Urn Blanks
-(8 cat breeds + standalone base `Base with Screw2.stl`), scales each urn and its corresponding
+(auto-discovering and hot-loading any `<Breed>_Complete_Blank.stl` + `<Breed>_Lid.stl` deployed into
+the workspace alongside standalone `Base with Screw2.stl`), scales each urn and its corresponding
 screw-cover lid to fit the pet's live weight, previews both Model + Lid in 3D, and downloads
 **Model and Lid**, **Model Only**, or **Lid Only** STLs.
 

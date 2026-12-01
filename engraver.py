@@ -1,25 +1,15 @@
 """Core engraving logic: wraps text around the outer wall of the urn base and cuts it in.
 
-Supports multiple complete urn blanks plus the standalone threaded base and adaptive screw lids:
-- "cat":           Domestic_Shorthair_Complete_Blank.stl (Domestic Shorthair urn + Domestic_Shorthair_Lid.stl)
-- "scottish_fold": Scottish_Fold_Complete_Blank.stl (Scottish Fold urn + Scottish_Fold_Lid.stl)
-- "siberian":      Siberian_Complete_Blank.stl (Siberian urn + Siberian_Lid.stl)
-- "sphynx":        Sphynx_Complete_Blank.stl (Sphynx urn + Sphynx_Lid.stl)
-- "bengal":        Bengal_Complete_Blank.stl (Bengal urn + Bengal_Lid.stl)
-- "siamese":       Siamese_Complete_Blank.stl (Siamese urn + Siamese_Lid.stl)
-- "norwegian":     Norwegian_Complete_Blank.stl (Norwegian urn + Norwegian_Lid.stl)
-- "maine_coon":    Maine_Coon_Complete_Blank.stl (Maine Coon urn + Maine_Coon_Lid.stl)
-- "base":          Base with Screw2.stl (standalone threaded base ring)
-
-Supports dynamic 3D scaling based on the pet's live weight (kg) with matching adaptive
-per-breed lid scaling, keeping the engraved text up to 10 mm tall and
-1 mm deep along the surface normal of the scaled urn.
+Auto-discovers and hot-reloads any `<Breed>_Complete_Blank.stl` + `<Breed>_Lid.stl` files in
+`WORKSPACE_DIR` alongside the built-in breeds and standalone `Base with Screw2.stl`, scaling
+both urn and matching lid dynamically by pet live weight (kg) at 1.0 mm normal cut depth.
 
 All units are millimetres.
 """
 from __future__ import annotations
 
 import gc
+import importlib as _importlib
 import logging
 import math
 import threading
@@ -28,7 +18,7 @@ from collections import OrderedDict
 from collections.abc import Mapping
 from pathlib import Path
 from types import MappingProxyType
-from typing import Any, TypedDict
+from typing import Any
 
 import manifold3d as m3d
 import numpy as np
@@ -37,22 +27,40 @@ from fontTools.ttLib import TTFont
 from matplotlib.font_manager import FontProperties, findfont
 from matplotlib.textpath import TextPath
 
+_IS_RELOAD = "_ENGR_INITIALIZED" in globals()
+import catalog as _catalog_mod
+import stl_io as _stl_io_mod
+
+if _IS_RELOAD:
+    _catalog_mod = _importlib.reload(_catalog_mod)
+    _stl_io_mod = _importlib.reload(_stl_io_mod)
+_ENGR_INITIALIZED = True
+
+from catalog import (
+    CatalogItem,
+    CatModelData,
+    LidData,
+    ModelSpec,
+    SizingInfo,
+    build_builtin_specs,
+    lookup_typical_weight_kg,
+    sync_discovered_specs,
+)
 from stl_io import (
-    STL_DTYPE as _STL_DTYPE,
+    assemble_full_export_stl,
+    assemble_preview_stl,
+    build_fallback_lid_records,
     decimate_for_preview,
-    ground_and_place_base,
+    detect_pet_symmetry,
+    flip_lid_for_printing,
     manifold_to_records as _manifold_to_records,
     parse_blank_header,
-    parts_to_stl_bytes,
     read_cat_body_and_disc,
     read_stl_header,
     read_stl_records,
     records_to_stl_bytes,
-    rotate_records_xy,
     safe_filename_part,
     scale_records,
-    transform_base_records_to_cat_space,
-    translate_xy,
 )
 
 logger = logging.getLogger(__name__)
@@ -62,21 +70,7 @@ WORKSPACE_DIR = Path(__file__).resolve().parent
 BASE_STL = WORKSPACE_DIR / "Base with Screw2.stl"
 CAT_STL = WORKSPACE_DIR / "Domestic_Shorthair_Complete_Blank.stl"
 SCOTTISH_FOLD_STL = WORKSPACE_DIR / "Scottish_Fold_Complete_Blank.stl"
-SIBERIAN_STL = WORKSPACE_DIR / "Siberian_Complete_Blank.stl"
-SPHYNX_STL = WORKSPACE_DIR / "Sphynx_Complete_Blank.stl"
-BENGAL_STL = WORKSPACE_DIR / "Bengal_Complete_Blank.stl"
-SIAMESE_STL = WORKSPACE_DIR / "Siamese_Complete_Blank.stl"
-NORWEGIAN_STL = WORKSPACE_DIR / "Norwegian_Complete_Blank.stl"
-MAINE_COON_STL = WORKSPACE_DIR / "Maine_Coon_Complete_Blank.stl"
-
 LID_STL = WORKSPACE_DIR / "Scottish_Fold_Lid.stl"
-CAT_LID_STL = WORKSPACE_DIR / "Domestic_Shorthair_Lid.stl"
-SIBERIAN_LID_STL = WORKSPACE_DIR / "Siberian_Lid.stl"
-SPHYNX_LID_STL = WORKSPACE_DIR / "Sphynx_Lid.stl"
-BENGAL_LID_STL = WORKSPACE_DIR / "Bengal_Lid.stl"
-SIAMESE_LID_STL = WORKSPACE_DIR / "Siamese_Lid.stl"
-NORWEGIAN_LID_STL = WORKSPACE_DIR / "Norwegian_Lid.stl"
-MAINE_COON_LID_STL = WORKSPACE_DIR / "Maine_Coon_Lid.stl"
 FONT_FILE = Path(r"C:\Windows\Fonts\arial.ttf")
 
 CAP_HEIGHT = 10.0          # mm, max height of letters (standard capital 'H' height = 10 mm)
@@ -91,171 +85,17 @@ FRONT_ANGLE = 0.0          # radians; 0 = text centred on the +Y side of Base wi
 ORIG_CAPACITY_ML = 467.2   # reference capacity used to scale the standalone base (original DSH blank)
 ML_PER_KG = 44.0           # 1 in^3/lb (36.12 mL/kg) + ~20% buffer for ash bag / comfortable fit
 ML_PER_FL_OZ = 29.5735     # US fluid ounce
-MIN_WEIGHT_KG = 1.5        # ~3.3 lbs
-MAX_WEIGHT_KG = 12.0       # ~26.5 lbs
+MIN_WEIGHT_KG = 1.0        # ~2.2 lbs
+MAX_WEIGHT_KG = 75.0       # ~165.3 lbs (covers up to large/giant breeds)
 DEFAULT_WEIGHT_KG = 4.5    # ~10 lbs (typical adult Domestic Shorthair cat)
 
 LID_ORIG_DIAM_MM = 64.612
 LID_ORIG_HEIGHT_MM = 8.78
 
 
-class ModelSpec(TypedDict):
-    id: str
-    label: str
-    file_prefix: str
-    stl_path: Path
-    lid_path: Path
-    default_cap_ml: float
-    default_diam_mm: float
-    default_height_mm: float
-    is_breed: bool
-
-
-class LidData(TypedDict):
-    records: np.ndarray
-    center_xy: tuple[float, float]
-    orig_diam_mm: float
-    orig_height_mm: float
-    has_real_lid: bool
-
-
-class SizingInfo(TypedDict):
-    weightKg: float
-    weightLbs: float
-    capacityMl: float
-    capacityOz: float
-    origCapacityMl: float
-    scale: float
-    lidDiamMm: float
-    lidHeightMm: float
-
-
-class CatModelData(TypedDict):
-    id: str
-    body_records: np.ndarray
-    disc_records: np.ndarray
-    preview_records: np.ndarray
-    orig_capacity_ml: float
-    orig_diam_mm: float
-    orig_height_mm: float
-    face_azimuth_deg: float
-    text_azimuth_rad: float
-    front_angle: float
-
-
-class CatalogItem(TypedDict):
-    id: str
-    label: str
-    available: bool
-    origCapacityMl: float
-    origDiamMm: float
-    origHeightMm: float
-    lidOrigDiamMm: float
-    lidOrigHeightMm: float
-
-
-MODEL_SPECS: MappingProxyType[str, ModelSpec] = MappingProxyType({
-    "cat": {
-        "id": "cat",
-        "label": "Domestic Shorthair Cat Urn (Complete)",
-        "file_prefix": "Domestic_Shorthair_Urn",
-        "stl_path": CAT_STL,
-        "lid_path": CAT_LID_STL,
-        "default_cap_ml": 455.7,
-        "default_diam_mm": 100.0,
-        "default_height_mm": 145.11,
-        "is_breed": True,
-    },
-    "scottish_fold": {
-        "id": "scottish_fold",
-        "label": "Scottish Fold Cat Urn (Complete)",
-        "file_prefix": "Scottish_Fold_Urn",
-        "stl_path": SCOTTISH_FOLD_STL,
-        "lid_path": LID_STL,
-        "default_cap_ml": 507.7,
-        "default_diam_mm": 100.0,
-        "default_height_mm": 149.48,
-        "is_breed": True,
-    },
-    "siberian": {
-        "id": "siberian",
-        "label": "Siberian Cat Urn (Complete)",
-        "file_prefix": "Siberian_Urn",
-        "stl_path": SIBERIAN_STL,
-        "lid_path": SIBERIAN_LID_STL,
-        "default_cap_ml": 371.5,
-        "default_diam_mm": 100.0,
-        "default_height_mm": 137.63,
-        "is_breed": True,
-    },
-    "sphynx": {
-        "id": "sphynx",
-        "label": "Sphynx Cat Urn (Complete)",
-        "file_prefix": "Sphynx_Urn",
-        "stl_path": SPHYNX_STL,
-        "lid_path": SPHYNX_LID_STL,
-        "default_cap_ml": 275.2,
-        "default_diam_mm": 100.0,
-        "default_height_mm": 163.07,
-        "is_breed": True,
-    },
-    "bengal": {
-        "id": "bengal",
-        "label": "Bengal Cat Urn (Complete)",
-        "file_prefix": "Bengal_Urn",
-        "stl_path": BENGAL_STL,
-        "lid_path": BENGAL_LID_STL,
-        "default_cap_ml": 268.7,
-        "default_diam_mm": 100.0,
-        "default_height_mm": 150.47,
-        "is_breed": True,
-    },
-    "siamese": {
-        "id": "siamese",
-        "label": "Siamese Cat Urn (Complete)",
-        "file_prefix": "Siamese_Urn",
-        "stl_path": SIAMESE_STL,
-        "lid_path": SIAMESE_LID_STL,
-        "default_cap_ml": 249.4,
-        "default_diam_mm": 100.0,
-        "default_height_mm": 158.65,
-        "is_breed": True,
-    },
-    "norwegian": {
-        "id": "norwegian",
-        "label": "Norwegian Cat Urn (Complete)",
-        "file_prefix": "Norwegian_Urn",
-        "stl_path": NORWEGIAN_STL,
-        "lid_path": NORWEGIAN_LID_STL,
-        "default_cap_ml": 353.4,
-        "default_diam_mm": 100.0,
-        "default_height_mm": 133.11,
-        "is_breed": True,
-    },
-    "maine_coon": {
-        "id": "maine_coon",
-        "label": "Maine Coon Cat Urn (Complete)",
-        "file_prefix": "Maine_Coon_Urn",
-        "stl_path": MAINE_COON_STL,
-        "lid_path": MAINE_COON_LID_STL,
-        "default_cap_ml": 346.6,
-        "default_diam_mm": 100.0,
-        "default_height_mm": 151.82,
-        "is_breed": True,
-    },
-    "base": {
-        "id": "base",
-        "label": "Blank Base Only (with Screw)",
-        "file_prefix": "Base",
-        "stl_path": BASE_STL,
-        "lid_path": LID_STL,
-        "default_cap_ml": 467.2,
-        "default_diam_mm": 99.36,
-        "default_height_mm": 11.80,
-        "is_breed": False,
-    },
-})
-BREED_KEYS: tuple[str, ...] = tuple(k for k, spec in MODEL_SPECS.items() if spec["is_breed"])
+_MODEL_SPECS_DICT: dict[str, ModelSpec] = build_builtin_specs(WORKSPACE_DIR, BASE_STL, LID_STL)
+BREED_KEYS: tuple[str, ...] = sync_discovered_specs(_MODEL_SPECS_DICT, WORKSPACE_DIR, BASE_STL, LID_STL)
+MODEL_SPECS: MappingProxyType[str, ModelSpec] = MappingProxyType(_MODEL_SPECS_DICT)
 VALID_EXPORT_MODES = ("model_and_lid", "model_only", "lid_only")
 
 
@@ -286,14 +126,14 @@ def sizing_for_weight(
     if weight_kg is None:
         w = DEFAULT_WEIGHT_KG
     elif isinstance(weight_kg, bool):
-        raise EngraveError("Invalid cat weight.")
+        raise EngraveError("Invalid pet weight.")
     else:
         try:
             w = float(weight_kg)
         except (TypeError, ValueError):
-            raise EngraveError("Invalid cat weight.")
+            raise EngraveError("Invalid pet weight.")
     if not math.isfinite(w) or w < MIN_WEIGHT_KG or w > MAX_WEIGHT_KG:
-        raise EngraveError(f"Cat weight must be between {MIN_WEIGHT_KG} kg and {MAX_WEIGHT_KG} kg.")
+        raise EngraveError(f"Pet weight must be between {MIN_WEIGHT_KG} kg and {MAX_WEIGHT_KG} kg.")
     if not math.isfinite(float(orig_capacity_ml)):
         raise EngraveError("Invalid model capacity.")
     base_cap = max(float(orig_capacity_ml), 1.0)
@@ -312,31 +152,14 @@ def sizing_for_weight(
     }
 
 
-def build_fallback_lid_records() -> np.ndarray:
-    """Build a watertight plug proxy matching `Scottish_Fold_Lid.stl` centered at (128, 128)."""
-    disc = m3d.Manifold.cylinder(
-        height=LID_ORIG_HEIGHT_MM,
-        radius_low=LID_ORIG_DIAM_MM * 0.5,
-        radius_high=LID_ORIG_DIAM_MM * 0.5,
-        circular_segments=64,
-    ).translate([128.0, 128.0, 0.0])
-    return _manifold_to_records(disc)
-
-
 # ---------------------------------------------------------------- base, cat & lid models
-def _cluster_ear_tips(top: np.ndarray) -> np.ndarray | None:
-    """Locate the two highest XY cluster extrema (ear tips) from top vertices."""
-    span_xy = top[:, :2].max(axis=0) - top[:, :2].min(axis=0)
-    axis = 0 if span_xy[0] >= span_xy[1] else 1
-    c = np.array([top[top[:, axis].argmin(), :2], top[top[:, axis].argmax(), :2]])
-    lab = np.zeros(len(top), dtype=np.int64)
-    for _ in range(30):
-        lab = np.argmin(((top[:, None, :2] - c[None]) ** 2).sum(-1), axis=1)
-        if np.any(lab == 0) and np.any(lab == 1):
-            c = np.array([top[lab == k, :2].mean(0) for k in range(2)])
-    if not (np.any(lab == 0) and np.any(lab == 1)):
+def _stat_sig(path: Path) -> tuple[int, int] | None:
+    """Return `(st_mtime_ns, st_size)` for a regular file, or `None` if absent."""
+    try:
+        st = path.stat()
+        return (int(st.st_mtime_ns), int(st.st_size)) if path.is_file() else None
+    except OSError:
         return None
-    return np.array([top[lab == k][top[lab == k][:, 2].argmax()] for k in range(2)])
 
 
 class Base:
@@ -351,6 +174,7 @@ class Base:
         model_paths: Mapping[str, Path] | None = None,
         lid_paths: Mapping[str, Path] | None = None,
         max_cached_breeds: int | None = None,
+        auto_discover: bool | None = None,
     ) -> None:
         t = time.time()
         tm = trimesh.load(str(base_path), process=True)
@@ -377,11 +201,62 @@ class Base:
         )
 
         self._model_lock = threading.Lock()
-        self._init_lids(lid_path, lid_paths)
         is_prod = model_paths is None and base_path.resolve() == BASE_STL.resolve()
+        self._auto_discover = is_prod if auto_discover is None else bool(auto_discover)
+        self._base_path = base_path
+        self._scan_dir = WORKSPACE_DIR if is_prod else base_path.resolve().parent
+        self._default_lid_path = lid_path
+        self._configured_lid_paths: dict[str, Path] | None = dict(lid_paths) if lid_paths is not None else None
+        self._specs: dict[str, ModelSpec] = (
+            _MODEL_SPECS_DICT
+            if is_prod
+            else build_builtin_specs(self._scan_dir, base_path, lid_path)
+        )
+        if self._auto_discover:
+            self._sync_specs()
         self.max_cached_breeds = (1 if max_cached_breeds is None else max_cached_breeds) if is_prod else max_cached_breeds
-        eff_models = self._resolve_model_paths(base_path, cat_path, scottish_fold_path, model_paths)
-        self._init_cat_models(eff_models)
+        self._configured_model_paths = self._resolve_model_paths(base_path, cat_path, scottish_fold_path, model_paths)
+        self._blank_stats: dict[str, tuple[int, int]] = {}
+        self._lid_stats: dict[str, tuple[int, int] | None] = {}
+        self._default_lid_sig: tuple[int, int] | None = None
+        self._init_lids(lid_path, lid_paths)
+        self._init_cat_models(self._configured_model_paths)
+
+    def _sync_specs(self) -> tuple[str, ...]:
+        global BREED_KEYS
+        keys = sync_discovered_specs(self._specs, self._scan_dir, self._base_path, self._default_lid_path)
+        if self._specs is _MODEL_SPECS_DICT:
+            BREED_KEYS = keys
+        return keys
+
+    def _ensure_hotload_attrs(self) -> None:
+        """Backfill tracking state and rebind `_specs` across `importlib.reload(engraver)`."""
+        if hasattr(self, "_blank_stats") and hasattr(self, "_specs"):
+            if (
+                getattr(self, "_auto_discover", False)
+                and getattr(self, "_scan_dir", None) == WORKSPACE_DIR
+                and self._specs is not _MODEL_SPECS_DICT
+            ):
+                self._specs = _MODEL_SPECS_DICT
+            return
+        is_prod = getattr(self, "max_cached_breeds", None) is not None
+        self._auto_discover = is_prod
+        self._base_path = BASE_STL
+        self._scan_dir = WORKSPACE_DIR
+        self._default_lid_path = LID_STL
+        self._configured_lid_paths = None
+        self._specs = _MODEL_SPECS_DICT if is_prod else dict(_MODEL_SPECS_DICT)
+        self._configured_model_paths = dict(getattr(self, "_model_paths", {}))
+        self._blank_stats = {
+            k: sig for k, p in getattr(self, "_model_paths", {}).items() if (sig := _stat_sig(p)) is not None
+        }
+        self._default_lid_sig = _stat_sig(self._default_lid_path)
+        self._lid_stats = {}
+
+    def get_spec(self, key: str) -> ModelSpec | None:
+        with self._model_lock:
+            self._ensure_hotload_attrs()
+            return self._specs.get(key)
 
     def _resolve_model_paths(
         self,
@@ -393,34 +268,43 @@ class Base:
         """Resolve which breed blank STL files to load for production vs synthetic fixtures."""
         if model_paths is not None:
             return dict(model_paths)
-        if base_path.resolve() == BASE_STL.resolve():
-            paths = {k: MODEL_SPECS[k]["stl_path"] for k in BREED_KEYS}
-            paths["cat"] = cat_path
-            paths["scottish_fold"] = scottish_fold_path
+        if self._auto_discover or base_path.resolve() == BASE_STL.resolve():
+            paths = {k: sp["stl_path"] for k, sp in self._specs.items() if sp["is_breed"]}
+            if base_path.resolve() == BASE_STL.resolve():
+                paths["cat"] = cat_path
+                paths["scottish_fold"] = scottish_fold_path
             return paths
         return {"cat": cat_path, "scottish_fold": scottish_fold_path}
 
     def _init_cat_models(self, model_paths: Mapping[str, Path]) -> None:
         """Index breed STL headers immediately; load heavy meshes eagerly in tests or lazily in prod."""
+        self._ensure_hotload_attrs()
         self.cat_models: dict[str, CatModelData] = {}
         self._model_paths: dict[str, Path] = {}
         self._breed_lru: OrderedDict[str, None] = OrderedDict()
         self._breed_meta: dict[str, dict[str, float]] = {}
-        for key in BREED_KEYS:
-            m_path = model_paths.get(key)
-            if m_path is None or not m_path.exists() or not m_path.is_file():
+        self._blank_stats = {}
+        for key, sp in self._specs.items():
+            if not sp["is_breed"]:
                 continue
-            head, _ = read_stl_header(m_path)
+            m_path = model_paths.get(key)
+            sig = _stat_sig(m_path) if m_path is not None else None
+            if m_path is None or sig is None:
+                continue
+            try:
+                head, _ = read_stl_header(m_path)
+            except (OSError, RuntimeError):
+                continue
             hdr = parse_blank_header(head[:80])
-            spec = MODEL_SPECS[key]
             self._model_paths[key] = m_path
+            self._blank_stats[key] = sig
             self._breed_meta[key] = {
-                "orig_capacity_ml": float(hdr.get("cap_ml", spec["default_cap_ml"])),
-                "orig_diam_mm": spec["default_diam_mm"],
-                "orig_height_mm": spec["default_height_mm"],
+                "orig_capacity_ml": float(hdr.get("cap_ml", sp["default_cap_ml"])),
+                "orig_diam_mm": sp["default_diam_mm"],
+                "orig_height_mm": sp["default_height_mm"],
             }
             if self.max_cached_breeds is None:
-                loaded = self._load_cat_model(key, m_path, self.n_base_tris, spec["default_cap_ml"])
+                loaded = self._load_cat_model(key, m_path, self.n_base_tris, sp["default_cap_ml"])
                 self.cat_models[key] = loaded
                 self._breed_lru[key] = None
                 self._breed_meta[key] = {
@@ -428,6 +312,9 @@ class Base:
                     "orig_diam_mm": loaded["orig_diam_mm"],
                     "orig_height_mm": loaded["orig_height_mm"],
                 }
+        self._sync_legacy_cat_attrs()
+
+    def _sync_legacy_cat_attrs(self) -> None:
         self.has_cat = "cat" in self._breed_meta
         if "cat" in self.cat_models:
             dsh = self.cat_models["cat"]
@@ -439,14 +326,96 @@ class Base:
             self.cat_text_azimuth_rad = dsh["text_azimuth_rad"]
             self.cat_front_angle = dsh["front_angle"]
 
+    def _refresh_catalog_unlocked(self) -> None:
+        """Rescan `*_Complete_Blank.stl` & `*_Lid.stl` files and invalidate modified entries."""
+        self._ensure_hotload_attrs()
+        if self._auto_discover:
+            self._sync_specs()
+            desired = {k: sp["stl_path"] for k, sp in self._specs.items() if sp["is_breed"]}
+        else:
+            desired = dict(self._configured_model_paths)
+
+        if self._auto_discover:
+            for old_k in list(self._breed_meta.keys()):
+                p_old = desired.get(old_k)
+                if p_old is None or _stat_sig(p_old) is None:
+                    self._model_paths.pop(old_k, None)
+                    self._breed_meta.pop(old_k, None)
+                    self.cat_models.pop(old_k, None)
+                    self._breed_lru.pop(old_k, None)
+                    self._blank_stats.pop(old_k, None)
+                    self.lids.pop(old_k, None)
+                    self._lid_stats.pop(old_k, None)
+
+        for key, m_path in desired.items():
+            sig = _stat_sig(m_path)
+            if sig is None:
+                continue
+            if self._blank_stats.get(key) == sig and key in self._breed_meta:
+                continue
+            try:
+                head, _ = read_stl_header(m_path)
+            except (OSError, RuntimeError):
+                continue
+            hdr = parse_blank_header(head[:80])
+            sp = self._specs.get(key) or MODEL_SPECS.get(key)
+            if sp is None:
+                continue
+            self.cat_models.pop(key, None)
+            self._breed_lru.pop(key, None)
+            self._model_paths[key] = m_path
+            self._blank_stats[key] = sig
+            self._breed_meta[key] = {
+                "orig_capacity_ml": float(hdr.get("cap_ml", sp["default_cap_ml"])),
+                "orig_diam_mm": sp["default_diam_mm"],
+                "orig_height_mm": sp["default_height_mm"],
+            }
+            if self.max_cached_breeds is None:
+                loaded = self._load_cat_model(key, m_path, self.n_base_tris, sp["default_cap_ml"])
+                self.cat_models[key] = loaded
+                self._breed_lru[key] = None
+                self._breed_meta[key] = {
+                    "orig_capacity_ml": loaded["orig_capacity_ml"],
+                    "orig_diam_mm": loaded["orig_diam_mm"],
+                    "orig_height_mm": loaded["orig_height_mm"],
+                }
+
+        def_sig = _stat_sig(self._default_lid_path)
+        if def_sig != self._default_lid_sig and (self._auto_discover or def_sig is not None):
+            self._init_lids(self._default_lid_path, self._configured_lid_paths)
+        else:
+            default_lid: LidData = {
+                "records": self.lid_records,
+                "center_xy": self.lid_center_xy,
+                "orig_diam_mm": self.lid_orig_diam,
+                "orig_height_mm": self.lid_orig_height,
+                "has_real_lid": self.has_lid,
+            }
+            for key, sp in self._specs.items():
+                l_path = (self._configured_lid_paths or {}).get(key, sp["lid_path"])
+                l_sig = _stat_sig(l_path)
+                if not self._auto_discover and l_sig is None and key in self.lids:
+                    continue
+                if key not in self.lids or self._lid_stats.get(key) != l_sig:
+                    self.lids[key] = self._load_lid(l_path) if l_sig is not None else default_lid
+                    self._lid_stats[key] = l_sig
+        self._sync_legacy_cat_attrs()
+
+    def refresh_catalog(self) -> None:
+        """Thread-safe hot-scan of deployed/updated Blank & Lid STL files."""
+        with self._model_lock:
+            self._refresh_catalog_unlocked()
+
     def get_cat_model(self, key: str) -> CatModelData | None:
         """Return cached breed geometry or load it on demand, evicting older heavy meshes."""
         with self._model_lock:
+            self._refresh_catalog_unlocked()
             if key in self.cat_models:
                 self._breed_lru.move_to_end(key)
                 return self.cat_models[key]
             m_path = self._model_paths.get(key)
-            if m_path is None:
+            sp = self._specs.get(key)
+            if m_path is None or sp is None:
                 return None
             if self.max_cached_breeds is not None and len(self._breed_lru) >= max(1, self.max_cached_breeds):
                 while len(self._breed_lru) >= max(1, self.max_cached_breeds):
@@ -454,7 +423,7 @@ class Base:
                     self.cat_models.pop(old_key, None)
                     logger.info("[cat:%s] evicted from RAM cache", old_key)
                 gc.collect()
-            loaded = self._load_cat_model(key, m_path, self.n_base_tris, MODEL_SPECS[key]["default_cap_ml"])
+            loaded = self._load_cat_model(key, m_path, self.n_base_tris, sp["default_cap_ml"])
             self.cat_models[key] = loaded
             self._breed_lru[key] = None
             self._breed_meta[key] = {
@@ -480,11 +449,6 @@ class Base:
 
     def _preview_shape(self) -> m3d.Manifold:
         """Light-weight revolved base proxy for fast browser previews."""
-        if getattr(self, "max_cached_breeds", None) is not None and hasattr(self, "_model_paths"):
-            prod_paths = {k: MODEL_SPECS[k]["stl_path"] for k in BREED_KEYS}
-            if self._model_paths != prod_paths:
-                self._init_lids(LID_STL)
-                self._init_cat_models(prod_paths)
         zc = self.prof_z[::5].copy()
         zc[-1] = self.z_max
         rmax = self.prof_r[::5].copy()
@@ -495,19 +459,18 @@ class Base:
         return m3d.Manifold.revolve(profile, 360)
 
     def _load_lid(self, lid_path: Path) -> LidData:
-        """Load a screw-cover lid STL or synthesize a geometric proxy when absent."""
+        """Load a screw-cover lid STL flipped 180 deg so its flat inner face sits on Z=0 and handle faces up."""
         if lid_path.exists() and lid_path.is_file():
-            _, rec = read_stl_records(lid_path)
-            has_real_lid = True
+            try:
+                _, rec = read_stl_records(lid_path)
+                has_real_lid = True
+            except (OSError, RuntimeError):
+                rec, has_real_lid = build_fallback_lid_records(), False
         else:
-            rec = build_fallback_lid_records()
-            has_real_lid = False
-
-        lv = rec["v"].reshape(-1, 3).astype(np.float64)
+            rec, has_real_lid = build_fallback_lid_records(), False
+        grounded = flip_lid_for_printing(rec)
+        lv = grounded["v"].reshape(-1, 3).astype(np.float64)
         lmin, lmax = lv.min(axis=0), lv.max(axis=0)
-        grounded = rec.copy()
-        if abs(lmin[2]) > 1e-6:
-            grounded["v"][:, :, 2] -= np.float32(lmin[2])
         return {
             "records": grounded,
             "center_xy": (float((lmin[0] + lmax[0]) * 0.5), float((lmin[1] + lmax[1]) * 0.5)),
@@ -517,33 +480,41 @@ class Base:
         }
 
     def _init_lids(self, default_lid_path: Path, lid_paths: Mapping[str, Path] | None = None) -> None:
-        """Load the default lid and each breed's corresponding lid STL."""
+        """Load the default lid and each breed's corresponding lid STL atomically."""
+        self._ensure_hotload_attrs()
+        def_sig = _stat_sig(default_lid_path)
         default_lid = self._load_lid(default_lid_path)
+        new_lids: dict[str, LidData] = {}
+        new_stats: dict[str, tuple[int, int] | None] = {}
+        by_resolved: dict[Path, LidData] = {}
+        if default_lid["has_real_lid"]:
+            by_resolved[default_lid_path.resolve()] = default_lid
+        for key, spec in self._specs.items():
+            l_path = (lid_paths or {}).get(key, spec["lid_path"])
+            l_sig = _stat_sig(l_path)
+            new_stats[key] = l_sig
+            if l_sig is not None:
+                resolved = l_path.resolve()
+                if resolved not in by_resolved:
+                    by_resolved[resolved] = self._load_lid(l_path)
+                new_lids[key] = by_resolved[resolved]
+            else:
+                new_lids[key] = default_lid
+        self._default_lid_path = default_lid_path
+        self._default_lid_sig = def_sig
         self.lid_records = default_lid["records"]
         self.lid_center_xy = default_lid["center_xy"]
         self.lid_orig_diam = default_lid["orig_diam_mm"]
         self.lid_orig_height = default_lid["orig_height_mm"]
         self.has_lid = default_lid["has_real_lid"]
-        self.lids: dict[str, LidData] = {}
-        by_resolved: dict[Path, LidData] = {}
-        if default_lid["has_real_lid"]:
-            by_resolved[default_lid_path.resolve()] = default_lid
-        for key, spec in MODEL_SPECS.items():
-            l_path = (lid_paths or {}).get(key, spec["lid_path"])
-            resolved = l_path.resolve()
-            if l_path.exists() and l_path.is_file():
-                if resolved not in by_resolved:
-                    by_resolved[resolved] = self._load_lid(l_path)
-                self.lids[key] = by_resolved[resolved]
-            else:
-                self.lids[key] = default_lid
+        self.lids = new_lids
+        self._lid_stats = new_stats
         logger.info(
             "[lid] loaded %d model lid mappings (default=%s tris, real=%s, dia=%.2f x %.2f mm)",
             len(self.lids), f"{len(self.lid_records):,}", self.has_lid, self.lid_orig_diam, self.lid_orig_height,
         )
 
-    def get_lid_for_model(self, model: str) -> LidData:
-        """Return the matching `LidData` for `model`, falling back to default lid attributes."""
+    def _get_lid_unlocked(self, model: str) -> LidData:
         lids = getattr(self, "lids", None)
         if isinstance(lids, dict) and model in lids:
             return lids[model]
@@ -555,43 +526,18 @@ class Base:
             "has_real_lid": self.has_lid,
         }
 
+    def get_lid_for_model(self, model: str) -> LidData:
+        """Return the matching `LidData` for `model` thread-safely."""
+        with self._model_lock:
+            return self._get_lid_unlocked(model)
+
     def _detect_cat_symmetry(
         self,
         body_records: np.ndarray,
         header_face_deg: float | None = None,
     ) -> tuple[float, float, float, float]:
         """Compute height and facial symmetry ray so text centers directly under the pet's face."""
-        v0 = body_records["v"][:, 0, :].astype(np.float64)
-        v0[:, 0] -= 128.0
-        v0[:, 1] -= 128.0
-        z = v0[:, 2]
-        orig_height = float(z.max())
-        top = v0[z > orig_height - 12.0]
-        tips = _cluster_ear_tips(top) if len(top) >= 4 else None
-        if tips is None:
-            deg = float(header_face_deg or 0.0)
-            rad = float(np.radians(deg))
-            return orig_height, deg, rad, rad
-
-        mid = tips.mean(0)
-        ear_vec = tips[1, :2] - tips[0, :2]
-        ear_norm = float(np.linalg.norm(ear_vec))
-        if ear_norm < 1e-4:
-            deg = float(header_face_deg or 0.0)
-            rad = float(np.radians(deg))
-            return orig_height, deg, rad, rad
-
-        n = np.array([-ear_vec[1] / ear_norm, ear_vec[0] / ear_norm])
-        forehead = v0[(z > orig_height * 0.68) & (z < orig_height * 0.88), :2]
-        if len(forehead) > 0 and (forehead @ n).max() < (forehead @ (-n)).max():
-            n = -n
-
-        b_coef = float(mid[:2] @ n)
-        c_coef = float(mid[:2] @ mid[:2] - self.r_outer ** 2)
-        hit = mid[:2] + (-b_coef + np.sqrt(max(0.0, b_coef * b_coef - c_coef))) * n
-        face_deg = float(np.degrees(np.arctan2(n[1], n[0])))
-        text_rad = float(np.arctan2(hit[1], hit[0]))
-        return orig_height, face_deg, text_rad, text_rad
+        return detect_pet_symmetry(body_records, self.r_outer, header_face_deg)
 
     def _load_cat_model(
         self,
@@ -632,36 +578,47 @@ class Base:
             "front_angle": front_angle,
         }
 
-    def get_model_catalog(self) -> list[CatalogItem]:
-        """Return metadata list for all models currently available on disk."""
+    def _build_catalog_unlocked(self) -> list[CatalogItem]:
         catalog: list[CatalogItem] = []
         meta_map = getattr(self, "_breed_meta", {})
-        for key, spec in MODEL_SPECS.items():
-            lid = self.get_lid_for_model(key)
+        for key, spec in self._specs.items():
+            lid = self._get_lid_unlocked(key)
+            typ_w = 4.5 if key == "base" else lookup_typical_weight_kg(key)
             if key == "base":
-                catalog.append({
-                    "id": "base",
-                    "label": spec["label"],
-                    "available": True,
-                    "origCapacityMl": round(ORIG_CAPACITY_ML, 1),
-                    "origDiamMm": round(2.0 * self.r_outer, 2),
-                    "origHeightMm": round(self.orig_height, 2),
-                    "lidOrigDiamMm": round(lid["orig_diam_mm"], 2),
-                    "lidOrigHeightMm": round(lid["orig_height_mm"], 2),
-                })
+                orig_cap, orig_d, orig_h = round(ORIG_CAPACITY_ML, 1), round(2.0 * self.r_outer, 2), round(self.orig_height, 2)
             elif key in meta_map or key in self.cat_models:
                 m = meta_map[key] if key in meta_map else self.cat_models[key]
-                catalog.append({
-                    "id": key,
-                    "label": spec["label"],
-                    "available": True,
-                    "origCapacityMl": round(m["orig_capacity_ml"], 1),
-                    "origDiamMm": m["orig_diam_mm"],
-                    "origHeightMm": m["orig_height_mm"],
-                    "lidOrigDiamMm": round(lid["orig_diam_mm"], 2),
-                    "lidOrigHeightMm": round(lid["orig_height_mm"], 2),
-                })
+                orig_cap, orig_d, orig_h = round(m["orig_capacity_ml"], 1), m["orig_diam_mm"], m["orig_height_mm"]
+            else:
+                continue
+            catalog.append({
+                "id": key, "label": spec["label"], "available": True,
+                "origCapacityMl": orig_cap, "origDiamMm": orig_d, "origHeightMm": orig_h,
+                "lidOrigDiamMm": round(lid["orig_diam_mm"], 2),
+                "lidOrigHeightMm": round(lid["orig_height_mm"], 2),
+                "typicalWeightKg": typ_w,
+            })
         return catalog
+
+    def get_model_catalog(self) -> list[CatalogItem]:
+        """Thread-safely hot-scan deployed blanks and return metadata for all models on disk."""
+        with self._model_lock:
+            self._refresh_catalog_unlocked()
+            return self._build_catalog_unlocked()
+
+    def get_status_snapshot(self) -> dict[str, Any]:
+        """Return an atomic, thread-safe snapshot of loaded models, caches, and lids for `/api/status`."""
+        with self._model_lock:
+            self._refresh_catalog_unlocked()
+            models = self._build_catalog_unlocked()
+            avail = set(getattr(self, "_breed_meta", {}).keys()) | set(self.cat_models.keys())
+            return {
+                "models": models,
+                "avail_breeds": avail,
+                "cached_breeds": list(self.cat_models.keys()),
+                "loaded_lids": list(getattr(self, "lids", {}).keys()),
+                "has_lid": bool(getattr(self, "has_lid", False)),
+            }
 
 
 # ---------------------------------------------------------------- text cutter
@@ -741,82 +698,6 @@ def build_cutter(
     return solid.warp_batch(wrap)
 
 
-# ---------------------------------------------------------------- assembly helpers
-def _build_preview_stl(
-    base: Base,
-    model: str,
-    cat_spec: CatModelData | None,
-    base_rec: np.ndarray,
-    text: str,
-    sizing: SizingInfo,
-) -> tuple[bytes, int]:
-    """Assemble fast combined Model + Lid preview STL centered near build-plate origin."""
-    s = float(sizing["scale"])
-    urn_x, lid_x = -22.0 * s, 70.0 * s
-    if cat_spec is not None:
-        base_cat = transform_base_records_to_cat_space(
-            base_rec, z_shift=base.cat_z_shift, xy_shift=(0.0, 0.0), scale_factor=s
-        )
-        cat_prev = scale_records(
-            cat_spec["preview_records"], scale_factor=s, orig_center_xy=0.0, target_center_xy=(0.0, 0.0)
-        )
-        urn_part = rotate_records_xy(
-            np.concatenate([cat_prev, base_cat]),
-            angle_rad=(np.pi / 2) - cat_spec["text_azimuth_rad"],
-        )
-        urn_part = translate_xy(urn_part, urn_x, 0.0)
-    else:
-        urn_part = ground_and_place_base(base_rec, base.cat_z_shift, (urn_x, 0.0), s)
-
-    lid = base.get_lid_for_model(model)
-    lid_part = scale_records(
-        lid["records"], scale_factor=s, orig_center_xy=lid["center_xy"], target_center_xy=(lid_x, 0.0)
-    )
-    return parts_to_stl_bytes(
-        (urn_part, lid_part), f"Preview {model} + Lid: {text} ({sizing['weightKg']}kg)"
-    )
-
-
-def _build_full_export_stl(
-    base: Base,
-    model: str,
-    export_mode: str,
-    cat_spec: CatModelData | None,
-    base_rec: np.ndarray,
-    text: str,
-    sizing: SizingInfo,
-) -> tuple[bytes, int]:
-    """Assemble full-resolution Model Only or Model + Lid binary STL on build plate."""
-    s = float(sizing["scale"])
-    both = export_mode == "model_and_lid"
-    urn_xy = (128.0 + 20.0 * s, 128.0) if both else (128.0, 128.0)
-    lid_xy = (128.0 - 72.0 * s, 128.0)
-
-    parts: list[np.ndarray] = []
-    if cat_spec is not None:
-        parts.append(
-            scale_records(cat_spec["body_records"], scale_factor=s, orig_center_xy=128.0, target_center_xy=urn_xy)
-        )
-        parts.append(
-            transform_base_records_to_cat_space(base_rec, z_shift=base.cat_z_shift, xy_shift=urn_xy, scale_factor=s)
-        )
-        if len(cat_spec["disc_records"]) > 0:
-            parts.append(
-                scale_records(cat_spec["disc_records"], scale_factor=s, orig_center_xy=128.0, target_center_xy=urn_xy)
-            )
-    elif both:
-        parts.append(ground_and_place_base(base_rec, base.cat_z_shift, urn_xy, s))
-    else:
-        parts.append(scale_records(base_rec, scale_factor=s, orig_center_xy=0.0, target_center_xy=(0.0, 0.0)))
-
-    if both:
-        lid = base.get_lid_for_model(model)
-        parts.append(
-            scale_records(lid["records"], scale_factor=s, orig_center_xy=lid["center_xy"], target_center_xy=lid_xy)
-        )
-    return parts_to_stl_bytes(parts, f"Engraved {model} ({export_mode}): {text} ({sizing['weightKg']}kg)")
-
-
 # ---------------------------------------------------------------- public API
 _base: Base | None = None
 
@@ -836,14 +717,16 @@ def _resolve_model_sizing(
     weight_kg: float | None,
 ) -> tuple[Base, CatModelData | None, SizingInfo]:
     """Validate model/export options and compute adapted Urn + Lid sizing."""
-    if model not in MODEL_SPECS:
-        raise EngraveError(f"Unsupported model: {model}")
     if export_mode not in VALID_EXPORT_MODES:
         raise EngraveError(f"Unsupported export mode: {export_mode}")
     base = get_base()
+    base.refresh_catalog()
+    spec = base.get_spec(model)
+    if spec is None:
+        raise EngraveError(f"Unsupported model: {model}")
     cat_spec = base.get_cat_model(model) if model != "base" else None
     if model != "base" and cat_spec is None:
-        raise EngraveError(f"Model file not found: {MODEL_SPECS[model]['stl_path'].name}")
+        raise EngraveError(f"Model file not found: {spec['stl_path'].name}")
     orig_cap = cat_spec["orig_capacity_ml"] if cat_spec is not None else ORIG_CAPACITY_ML
     lid = base.get_lid_for_model(model)
     sizing = sizing_for_weight(
@@ -884,9 +767,9 @@ def engrave(
         base_rec = _manifold_to_records((base.preview if preview else base.manifold) - cutter)
 
     if preview:
-        data, n_tris = _build_preview_stl(base, model, cat_spec, base_rec, clean_text, sizing)
+        data, n_tris = assemble_preview_stl(base, model, cat_spec, base_rec, clean_text, sizing)
     else:
-        data, n_tris = _build_full_export_stl(base, model, export_mode, cat_spec, base_rec, clean_text, sizing)
+        data, n_tris = assemble_full_export_stl(base, model, export_mode, cat_spec, base_rec, clean_text, sizing)
 
     logger.info(
         "[engrave] %s/%s %s '%s' (%skg -> %smL, scale=%.3f, lid=dia %smm): %s tris, %.1f MB, %.1fs",
