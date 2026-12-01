@@ -1,0 +1,9 @@
+{
+  "stripe_api_key": "PASTE_YOUR_STRIPE_RESTRICTED_KEY_HERE",
+  "currency": "eur",
+  "tiers": [
+    {"max_kg": 6.0, "amount_eur": 3.20, "label": "Up to 6 kg"},
+    {"max_kg": 10.0, "amount_eur": 4.30, "label": "6-10 kg"},
+    {"max_kg": null, "amount_eur": 6.00, "label": "Above 10 kg"}
+  ]
+}

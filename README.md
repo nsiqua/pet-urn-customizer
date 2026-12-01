@@ -1,67 +1,50 @@
 # Pet Urn Customizer
 
-Local web app that engraves custom text into the curved base of 3D-printable Pet Urn Blanks
-(auto-discovering and hot-loading any `<Breed>_Complete_Blank.stl` + `<Breed>_Lid.stl` deployed into
-the workspace alongside standalone `Base with Screw2.stl`), scales each urn and its corresponding
-screw-cover lid to fit the pet's live weight, previews both Model + Lid in 3D, and downloads
-**Model and Lid**, **Model Only**, or **Lid Only** STLs.
+Local Python + Three.js application that engraves custom names into the curved base of 3D-printable Pet Urn Blanks (auto-discovering any `<Breed>_Complete_Blank.stl` + `<Breed>_Lid.stl` alongside `Base with Screw2.stl`), scales each urn and flipped print-ready lid to match the pet's live weight (`1.0–75.0 kg`), previews Model + Lid in 3D, and exports a single ready-to-print **Bambu Studio `.3mf`** file with external-only tree supports pre-configured.
 
-## Setup
+Supports **Master Mode** (unlocked automatically when git-ignored `master.key` is present locally, with an in-app Master ↔ Licensee switcher and zero paywall) and **Licensee Mode** (default on distributed machines, charging a tiered EUR commission via Stripe Hosted Checkout before downloading).
+
+## Setup (Developer / Master Workstation)
 1. Install Python 3.10+ and dependencies:
    ```powershell
    pip install -r requirements.txt
    ```
-2. Place the STL assets in the project folder:
-   - `Base with Screw2.stl` (Standalone Base with Screw, ~184 MB)
-   - `Domestic_Shorthair_Complete_Blank.stl` + `Domestic_Shorthair_Lid.stl`
-   - `Scottish_Fold_Complete_Blank.stl` + `Scottish_Fold_Lid.stl`
-   - `Siberian_Complete_Blank.stl` + `Siberian_Lid.stl`
-   - `Sphynx_Complete_Blank.stl` + `Sphynx_Lid.stl`
-   - `Bengal_Complete_Blank.stl` + `Bengal_Lid.stl`
-   - `Siamese_Complete_Blank.stl` + `Siamese_Lid.stl`
-   - `Norwegian_Complete_Blank.stl` + `Norwegian_Lid.stl`
-   - `Maine_Coon_Complete_Blank.stl` + `Maine_Coon_Lid.stl`
-
-   All `*.stl` files are git-ignored (proprietary assets / exceed GitHub's 100 MB limit).
+2. Place STL assets in the project folder (`*.stl` files are git-ignored):
+   - `Base with Screw2.stl`
+   - Any `<Breed>_Complete_Blank.stl` + `<Breed>_Lid.stl` pairs (e.g., `Dachshund_Complete_Blank.stl` + `Dachshund_Lid.stl`)
+3. Configure Stripe Checkout for Licensee testing & shipping:
+   - Copy `stripe_config.example.json` to `stripe_config.json` (git-ignored) and paste a **Stripe Restricted Key** (`rk_live_...` or `rk_test_...`) with **Checkout Sessions: Write/Read** permissions only.
+   - `master.key` (git-ignored, any non-empty secret string) unlocks the in-app **Mode: Master | Licensee** toggle on your workstation. **Never** ship `master.key` to licensees.
 
 ## Run
-```powershell
-python server.py
-```
-Open `http://localhost:8000`. All models load into memory in the background (~20–30 s).
+- **Developer mode:** `python server.py`, then open `http://127.0.0.1:8000`.
+- **Desktop launcher (Windows, recommended for Licensee):** Double-click `Launch Pet Urn Customizer.bat`. On first launch it creates `.venv` and installs `requirements.txt`; on every launch it runs `updater.py` to pull code/manifest updates from GitHub and opens the UI in a standalone Edge/Chrome app window.
 
-Command-line usage:
-- `python engraver.py "Charlie" cat 4.5 model_and_lid`
-- `python engraver.py "Olive" scottish_fold 5.5 model_only`
-- `python engraver.py "Kodi" siberian 5.0 model_and_lid`
-- `python engraver.py "" norwegian 5.5 lid_only`
+## Commission Tiers (EUR — Licensee Mode)
+| Pet Weight | Commission | Stripe Checkout |
+|---|---|---|
+| `<= 6.0 kg` (`<= 13.2 lbs`) | `€3.20` | Hosted EUR checkout (`320` cents) |
+| `6.1 – 10.0 kg` (`13.4 – 22.0 lbs`) | `€4.30` | Hosted EUR checkout (`430` cents) |
+| `> 10.0 kg` (`> 22.0 lbs`) | `€6.00` | Hosted EUR checkout (`600` cents) |
 
-The preview viewport loads `three.js` from a CDN, so the browser needs internet access.
-
-## Supported Models & Settings
-| Model ID | Label | Original Capacity (100%) | Corresponding Lid (`100%`) |
-|---|---|---|---|
-| `cat` | Domestic Shorthair Cat Urn (Complete) | `455.7 mL` (`Ø 100.00 × 145.11 mm`) | `Domestic_Shorthair_Lid.stl` (`Ø 64.61 × 8.78 mm`) |
-| `scottish_fold` | Scottish Fold Cat Urn (Complete) | `507.7 mL` (`Ø 100.00 × 149.48 mm`) | `Scottish_Fold_Lid.stl` (`Ø 64.61 × 8.78 mm`) |
-| `siberian` | Siberian Cat Urn (Complete) | `371.5 mL` (`Ø 100.00 × 137.63 mm`) | `Siberian_Lid.stl` (`Ø 64.61 × 8.78 mm`) |
-| `sphynx` | Sphynx Cat Urn (Complete) | `275.2 mL` (`Ø 100.00 × 163.07 mm`) | `Sphynx_Lid.stl` (`Ø 64.61 × 8.78 mm`) |
-| `bengal` | Bengal Cat Urn (Complete) | `268.7 mL` (`Ø 100.00 × 150.47 mm`) | `Bengal_Lid.stl` (`Ø 64.61 × 8.78 mm`) |
-| `siamese` | Siamese Cat Urn (Complete) | `249.4 mL` (`Ø 100.00 × 158.65 mm`) | `Siamese_Lid.stl` (`Ø 64.61 × 8.78 mm`) |
-| `norwegian` | Norwegian Cat Urn (Complete) | `353.4 mL` (`Ø 100.00 × 133.11 mm`) | `Norwegian_Lid.stl` (`Ø 64.61 × 8.78 mm`) |
-| `maine_coon` | Maine Coon Cat Urn (Complete) | `346.6 mL` (`Ø 100.00 × 151.82 mm`) | `Maine_Coon_Lid.stl` (`Ø 64.61 × 8.78 mm`) |
-| `base` | Blank Base Only (with Screw) | `467.2 mL` ref (`Ø 99.36 × 11.80 mm`) | `Ø 64.61 × 8.78 mm` |
-
-| Setting | Value |
-|---|---|
-| Font | `C:\Windows\Fonts\arial.ttf` (with Arial fallback; mixed case, accents, punctuation) |
-| Weight Slider | `1.5 – 12.0 kg` (`3.3 – 26.5 lbs`), default `4.5 kg` |
-| Capacity Rule | `44.0 mL/kg` (`~1 in³/lb + ~20%` buffer) |
-| Text Height / Depth | Up to `10 mm` physical letter height (auto-capped below `10.6 mm` base wall height), `1.0 mm` normal depth |
-| Export Modes | `model_and_lid` (combined plate), `model_only`, `lid_only` |
+## Packaging & Zero-Cost Updates
+- **Build Licensee Windows ZIP (`dist/Pet_Urn_Customizer_Licensee_Windows.zip`):**
+  ```powershell
+  python build_licensee_package.py --include-live-stripe-config
+  ```
+  Bundles `Dachshund_Complete_Blank.stl`, `Dachshund_Lid.stl`, `Base with Screw2.stl`, app code, launcher scripts, and `stripe_config.json` while asserting `master.key` and `.paid_sessions.json` are excluded.
+- **Publish New Breeds Over Time (`$0` cloud cost via GitHub Releases):**
+  ```powershell
+  python publish_breed_release.py <breed_slug> --tag models-v1
+  git add models_manifest.json && git commit -m "chore: add <breed_slug> pack" && git push origin main
+  ```
+  `updater.py` automatically downloads new breeds listed in `models_manifest.json` on your friend's next launch with SHA-256 verification.
 
 ## Files
-- `stl_io.py`: binary STL reader/writer, `BLANKv1` header parser, filename sanitizer, and immutable vectorized transforms
-- `engraver.py`: core engraving logic, multi-breed loader (`BLANKv1` + legacy format), facial symmetry detection, per-breed lid scaling, and STL assembly
-- `server.py`: stdlib HTTP server (`/api/status`, `/api/preview`, `/api/engrave`) with hot-reload
-- `index.html`: Three.js UI with model dropdown, live weight slider, side-by-side Model + Lid 3D preview, and 3 download buttons
-- `tests/test_engraver.py`: automated unit & API integration tests
+- `bambu_export.py`: parallel-DEFLATE Bambu `.3mf` assembler with collision-free plate layout, upright flipped lid, and external-only `tree(auto)` supports
+- `licensing.py`: EUR commission calculation, `master.key` mode gate, and Stripe Checkout Session creation/verification
+- `updater.py`: GitHub `main` code updater + `models_manifest.json` release pack downloader (HTTPS GitHub allowlist, zip-slip protection, SHA-256 checks)
+- `publish_breed_release.py` & `build_licensee_package.py`: owner release & Windows distribution tools
+- `Launch Pet Urn Customizer.bat` & `scripts/bootstrap_and_run.ps1`: single-click Windows bootstrapper and app-mode launcher
+- `catalog.py`, `stl_io.py`, `engraver.py`, `server.py`, `index.html`: core catalog, STL/symmetry engine, HTTP API, and Three.js UI
+- `tests/`: automated tests (`test_engraver.py`, `test_licensing.py`, `test_bambu_export.py`, `test_updater.py`)

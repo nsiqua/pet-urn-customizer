@@ -28,39 +28,26 @@ from matplotlib.font_manager import FontProperties, findfont
 from matplotlib.textpath import TextPath
 
 _IS_RELOAD = "_ENGR_INITIALIZED" in globals()
+import bambu_export as _bambu_export_mod
 import catalog as _catalog_mod
 import stl_io as _stl_io_mod
 
 if _IS_RELOAD:
+    _bambu_export_mod = _importlib.reload(_bambu_export_mod)
     _catalog_mod = _importlib.reload(_catalog_mod)
     _stl_io_mod = _importlib.reload(_stl_io_mod)
 _ENGR_INITIALIZED = True
 
-from catalog import (
-    CatalogItem,
-    CatModelData,
-    LidData,
-    ModelSpec,
-    SizingInfo,
-    build_builtin_specs,
-    lookup_typical_weight_kg,
-    sync_discovered_specs,
+from catalog import (  # noqa: E402
+    CatalogItem, CatModelData, LidData, ModelSpec, SizingInfo,
+    build_builtin_specs, lookup_typical_weight_kg, sync_discovered_specs,
 )
-from stl_io import (
-    assemble_full_export_stl,
-    assemble_preview_stl,
-    build_fallback_lid_records,
-    decimate_for_preview,
-    detect_pet_symmetry,
-    flip_lid_for_printing,
-    manifold_to_records as _manifold_to_records,
-    parse_blank_header,
-    read_cat_body_and_disc,
-    read_stl_header,
-    read_stl_records,
-    records_to_stl_bytes,
-    safe_filename_part,
-    scale_records,
+from stl_io import (  # noqa: E402
+    assemble_full_export_stl, assemble_preview_stl, build_fallback_lid_records,
+    decimate_for_preview, detect_pet_symmetry, flip_lid_for_printing,
+    manifold_to_records as _manifold_to_records, parse_blank_header,
+    read_cat_body_and_disc, read_stl_header, read_stl_records,
+    records_to_stl_bytes, safe_filename_part, scale_records,
 )
 
 logger = logging.getLogger(__name__)
@@ -500,6 +487,12 @@ class Base:
                 new_lids[key] = by_resolved[resolved]
             else:
                 new_lids[key] = default_lid
+        if not default_lid["has_real_lid"] and by_resolved:
+            promoted_lid = next(iter(by_resolved.values()))
+            for key, val in list(new_lids.items()):
+                if val is default_lid:
+                    new_lids[key] = promoted_lid
+            default_lid = promoted_lid
         self._default_lid_path = default_lid_path
         self._default_lid_sig = def_sig
         self.lid_records = default_lid["records"]
@@ -712,9 +705,7 @@ def get_base() -> Base:
 
 
 def _resolve_model_sizing(
-    model: str,
-    export_mode: str,
-    weight_kg: float | None,
+    model: str, export_mode: str, weight_kg: float | None,
 ) -> tuple[Base, CatModelData | None, SizingInfo]:
     """Validate model/export options and compute adapted Urn + Lid sizing."""
     if export_mode not in VALID_EXPORT_MODES:
@@ -729,68 +720,73 @@ def _resolve_model_sizing(
         raise EngraveError(f"Model file not found: {spec['stl_path'].name}")
     orig_cap = cat_spec["orig_capacity_ml"] if cat_spec is not None else ORIG_CAPACITY_ML
     lid = base.get_lid_for_model(model)
-    sizing = sizing_for_weight(
-        weight_kg,
-        orig_capacity_ml=orig_cap,
-        lid_orig_diam_mm=lid["orig_diam_mm"],
-        lid_orig_height_mm=lid["orig_height_mm"],
-    )
+    sizing = sizing_for_weight(weight_kg, orig_capacity_ml=orig_cap, lid_orig_diam_mm=lid["orig_diam_mm"], lid_orig_height_mm=lid["orig_height_mm"])
     return base, cat_spec, sizing
 
 
-def engrave(
-    text: str = "",
-    preview: bool = False,
-    model: str = "cat",
-    weight_kg: float | None = None,
-    export_mode: str = "model_and_lid",
-) -> tuple[str, bytes | bytearray, SizingInfo]:
-    """Engrave custom text onto the selected urn/base and adaptively scale the matching lid."""
+def _cut_base_for_text(
+    text: str, model: str, weight_kg: float | None, export_mode: str, preview: bool = False,
+) -> tuple[Base, CatModelData | None, SizingInfo, str, np.ndarray]:
+    """Resolve sizing, validate text, and Boolean-subtract the curved text cutter from Base."""
     base, cat_spec, sizing = _resolve_model_sizing(model, export_mode, weight_kg)
-    scale_factor = float(sizing["scale"])
-
-    if not preview and export_mode == "lid_only":
-        clean_text = normalise_text(text) if (text or "").strip() else ""
-        lid = base.get_lid_for_model(model)
-        lid_rec = scale_records(
-            lid["records"], scale_factor=scale_factor,
-            orig_center_xy=lid["center_xy"], target_center_xy=(128.0, 128.0),
-        )
-        data = records_to_stl_bytes(lid_rec, f"Scaled Lid ({model}): {sizing['weightKg']}kg")
-        return clean_text, data, sizing
-
     clean_text = normalise_text(text)
-    t = time.time()
     front_angle = cat_spec["front_angle"] if cat_spec is not None else FRONT_ANGLE
-    cutter = build_cutter(clean_text, base, front_angle=front_angle, scale_factor=scale_factor)
+    cutter = build_cutter(clean_text, base, front_angle=front_angle, scale_factor=float(sizing["scale"]))
     with _LOCK:
         base_rec = _manifold_to_records((base.preview if preview else base.manifold) - cutter)
+    return base, cat_spec, sizing, clean_text, base_rec
 
+
+def engrave(
+    text: str = "", preview: bool = False, model: str = "cat",
+    weight_kg: float | None = None, export_mode: str = "model_and_lid",
+) -> tuple[str, bytes | bytearray, SizingInfo]:
+    """Engrave custom text onto the selected urn/base and adaptively scale the matching lid."""
+    if not preview and export_mode == "lid_only":
+        base, _, sizing = _resolve_model_sizing(model, export_mode, weight_kg)
+        clean_text = normalise_text(text) if (text or "").strip() else ""
+        lid = base.get_lid_for_model(model)
+        lid_rec = scale_records(lid["records"], scale_factor=float(sizing["scale"]), orig_center_xy=lid["center_xy"], target_center_xy=(128.0, 128.0))
+        return clean_text, records_to_stl_bytes(lid_rec, f"Scaled Lid ({model}): {sizing['weightKg']}kg"), sizing
+
+    t = time.time()
+    base, cat_spec, sizing, clean_text, base_rec = _cut_base_for_text(text, model, weight_kg, export_mode, preview=preview)
     if preview:
         data, n_tris = assemble_preview_stl(base, model, cat_spec, base_rec, clean_text, sizing)
     else:
         data, n_tris = assemble_full_export_stl(base, model, export_mode, cat_spec, base_rec, clean_text, sizing)
-
     logger.info(
         "[engrave] %s/%s %s '%s' (%skg -> %smL, scale=%.3f, lid=dia %smm): %s tris, %.1f MB, %.1fs",
         model, export_mode, "preview" if preview else "full", clean_text,
-        sizing["weightKg"], sizing["capacityMl"], scale_factor, sizing["lidDiamMm"],
+        sizing["weightKg"], sizing["capacityMl"], sizing["scale"], sizing["lidDiamMm"],
         f"{n_tris:,}", len(data) / 1e6, time.time() - t,
     )
     return clean_text, data, sizing
 
 
-if __name__ == "__main__":  # quick CLI test: python engraver.py "Charlie" [cat|scottish_fold|base] [weight_kg] [mode]
+def engrave_bambu_3mf(text: str = "", model: str = "cat", weight_kg: float | None = None) -> tuple[str, bytes, SizingInfo]:
+    """Boolean-engrave `text` and package Urn + flipped Lid into a ready-to-print Bambu `.3mf`."""
+    t = time.time()
+    base, cat_spec, sizing, clean_text, base_rec = _cut_base_for_text(text, model, weight_kg, "model_and_lid", preview=False)
+    lid = base.get_lid_for_model(model)
+    spec = base.get_spec(model) or MODEL_SPECS[model]
+    data = _bambu_export_mod.assemble_bambu_3mf(
+        model_id=model, urn_prefix=spec["file_prefix"], clean_text=clean_text, scale_factor=float(sizing["scale"]),
+        base_rec=base_rec, base_z_shift=base.cat_z_shift,
+        cat_body_rec=cat_spec["body_records"] if cat_spec is not None else None,
+        cat_disc_rec=cat_spec["disc_records"] if cat_spec is not None else None,
+        text_azimuth_rad=cat_spec["text_azimuth_rad"] if cat_spec is not None else 0.0,
+        lid_rec=lid["records"], lid_center_xy=lid["center_xy"],
+    )
+    logger.info("[engrave-3mf] %s '%s' (%skg): %.1f MB in %.1fs", model, clean_text, sizing["weightKg"], len(data) / 1e6, time.time() - t)
+    return clean_text, data, sizing
+
+
+if __name__ == "__main__":  # quick CLI: python engraver.py "Charlie" [cat|scottish_fold|base] [weight_kg] [mode]
     import sys
 
     logging.basicConfig(level=logging.INFO, format="%(message)s")
-    arg_text = sys.argv[1] if len(sys.argv) > 1 else "Charlie"
-    arg_model = sys.argv[2] if len(sys.argv) > 2 else "cat"
-    arg_weight = float(sys.argv[3]) if len(sys.argv) > 3 else DEFAULT_WEIGHT_KG
-    arg_mode = sys.argv[4] if len(sys.argv) > 4 else "model_and_lid"
-    name, stl, info = engrave(arg_text, model=arg_model, weight_kg=arg_weight, export_mode=arg_mode)
-    prefix = MODEL_SPECS[arg_model]["file_prefix"]
-    safe_part = safe_filename_part(name, fallback="Lid" if arg_mode == "lid_only" else "engraved")
-    out = Path(__file__).with_name(f"{prefix}_{arg_mode}_{safe_part}_{info['weightKg']}kg.stl")
-    out.write_bytes(stl)
-    print("wrote", out, info)
+    a = sys.argv
+    name, stl, info = engrave(a[1] if len(a) > 1 else "Charlie", model=a[2] if len(a) > 2 else "cat", weight_kg=float(a[3]) if len(a) > 3 else DEFAULT_WEIGHT_KG, export_mode=a[4] if len(a) > 4 else "model_and_lid")
+    Path(__file__).with_name(f"{info['weightKg']}kg_{safe_filename_part(name)}.stl").write_bytes(stl)
+    print("wrote", info)

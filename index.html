@@ -42,6 +42,16 @@
   button:disabled, input:disabled, select:disabled { opacity:.45; cursor:default; }
   #status { font-size:13px; min-height:36px; color:var(--muted); line-height:1.4; }
   #status.err { color:var(--err); }
+  #status.ok { color:#5bd694; }
+  .mode-bar { display:none; align-items:center; justify-content:space-between; gap:8px; background:#14171d;
+              border:1px solid #2d3340; border-radius:9px; padding:7px 10px; }
+  .mode-bar.visible { display:flex; }
+  .mode-label { font-size:11.5px; color:var(--muted); display:flex; align-items:center; gap:6px; }
+  .mode-badge { font-size:10px; padding:2px 6px; border-radius:999px; background:#2b3140; color:#d8dee9; font-weight:600; }
+  .mode-badge.warn { background:#4c3718; color:#ffd479; }
+  .mode-pills { display:inline-flex; background:#0f1116; border-radius:7px; padding:2px; gap:2px; }
+  .mode-pill { padding:4px 10px; font-size:11.5px; border-radius:5px; background:transparent; color:var(--muted); font-weight:600; }
+  .mode-pill.active { background:var(--accent); color:#fff; }
   .specs { font-size:12px; color:var(--muted); border-top:1px solid #333844; padding-top:12px; line-height:1.6; margin-top:auto; }
   main { position:relative; }
   #view { width:100%; height:100%; display:block; }
@@ -52,7 +62,14 @@
 <aside>
   <div>
     <h1>Pet Urn Customizer</h1>
-    <p class="sub">Select a model, set your pet's live weight, enter a name, preview Urn + Lid in 3D, and choose a download option.</p>
+    <p class="sub">Select a model, set your pet's live weight, enter a name, preview Urn + Lid in 3D, and download the ready-to-print Bambu Studio .3mf.</p>
+  </div>
+  <div id="modeBar" class="mode-bar">
+    <span class="mode-label">Mode <span id="stripeBadge" class="mode-badge"></span></span>
+    <div class="mode-pills">
+      <button type="button" id="modeMasterBtn" class="mode-pill">Master</button>
+      <button type="button" id="modeLicenseeBtn" class="mode-pill">Licensee</button>
+    </div>
   </div>
   <div>
     <label for="modelSelect">Model</label>
@@ -83,8 +100,8 @@
         <div class="cap-num" id="capReadout">198 mL · 6.7 fl oz</div>
       </div>
       <div class="cap-card">
-        <div class="cap-label">Urn &amp; Lid Scale</div>
-        <div class="cap-num" id="scaleReadout">75.1% scale</div>
+        <div class="cap-label" id="secondLabel">Commission (EUR)</div>
+        <div class="cap-num" id="secondReadout">€3.20 · Up to 6 kg</div>
       </div>
     </div>
     <div class="cap-dims" id="dimsReadout">Urn: Ø 74.6 × 109.0 mm · Lid: Ø 48.5 × 6.6 mm</div>
@@ -97,17 +114,13 @@
   <button id="previewBtn">Preview Model &amp; Lid</button>
   <div class="dl-group">
     <button id="downloadBothBtn" class="btn-primary">Download Model and Lid</button>
-    <div class="dl-row">
-      <button id="downloadModelBtn" class="btn-secondary">Model Only</button>
-      <button id="downloadLidBtn" class="btn-secondary">Lid Only</button>
-    </div>
   </div>
   <div id="status">Loading models…</div>
   <div class="specs">
-    Font: Arial (mixed case &amp; accents)<br>
-    Text height: up to 10 mm · Cut depth: 1 mm<br>
-    Alignment: symmetrical under pet's face<br>
-    Lid size adapts automatically with Urn scale
+    Format: Bambu Studio .3mf (Urn + flipped Lid)<br>
+    Supports: external tree supports pre-configured<br>
+    Font: Arial · Height up to 10 mm · Depth 1 mm<br>
+    Lid scales automatically with Urn size
   </div>
 </aside>
 <main>
@@ -128,13 +141,36 @@ import { STLLoader } from "three/addons/loaders/STLLoader.js";
 
 const $ = (id) => document.getElementById(id);
 const input = $("text"), modelSelect = $("modelSelect"), weightSlider = $("weightSlider"), weightInput = $("weightInput"), lbsReadout = $("lbsReadout"), status = $("status");
-const previewBtn = $("previewBtn");
-const downloadBothBtn = $("downloadBothBtn"), downloadModelBtn = $("downloadModelBtn"), downloadLidBtn = $("downloadLidBtn");
+const previewBtn = $("previewBtn"), downloadBothBtn = $("downloadBothBtn");
+const modeBar = $("modeBar"), modeMasterBtn = $("modeMasterBtn"), modeLicenseeBtn = $("modeLicenseeBtn"), stripeBadge = $("stripeBadge");
+const secondLabel = $("secondLabel"), secondReadout = $("secondReadout");
 
 let mlPerKg = 44.0;
 let minWeightKg = 1.0;
 let maxWeightKg = 75.0;
+let appMode = "licensee";
+let isMasterHost = false;
+let stripeConfigured = false;
+let stripeTestMode = false;
+let commissionTiers = [
+  { max_kg: 6.0, amount_eur: 3.20, label: "Up to 6 kg" },
+  { max_kg: 10.0, amount_eur: 4.30, label: "6–10 kg" },
+  { max_kg: null, amount_eur: 6.00, label: "Above 10 kg" },
+];
 const ML_PER_FL_OZ = 29.5735;
+
+function computeCommissionEur(weightKg) {
+  const w = Math.round(Number(weightKg) * 100) / 100;
+  const tiers = Array.isArray(commissionTiers) && commissionTiers.length ? commissionTiers : [];
+  let chosen = tiers[tiers.length - 1] || { amount_eur: 6.00, label: "Above 10 kg" };
+  for (const t of tiers) {
+    if (t.max_kg == null || w <= Number(t.max_kg) + 1e-9) {
+      chosen = t;
+      break;
+    }
+  }
+  return { amountEur: Number(chosen.amount_eur), tierLabel: String(chosen.label) };
+}
 
 const MODEL_SPECS = {
   cat: {
@@ -268,7 +304,16 @@ function updateSliderReadout(syncInput = false) {
   if (syncInput) weightInput.value = wKg.toFixed(1);
   lbsReadout.textContent = `${wLbs.toFixed(1)} lbs`;
   $("capReadout").textContent = `${Math.round(capMl)} mL · ${capOz.toFixed(1)} fl oz`;
-  $("scaleReadout").textContent = `${(scale * 100).toFixed(1)}% scale`;
+  if (appMode === "master") {
+    secondLabel.textContent = "Urn & Lid Scale";
+    secondReadout.textContent = `${(scale * 100).toFixed(1)}% scale`;
+    downloadBothBtn.textContent = "Download Model and Lid (.3mf)";
+  } else {
+    const comm = computeCommissionEur(wKg);
+    secondLabel.textContent = "Commission (EUR)";
+    secondReadout.textContent = `€${comm.amountEur.toFixed(2)} · ${comm.tierLabel}`;
+    downloadBothBtn.textContent = `Pay €${comm.amountEur.toFixed(2)} & Download 3MF`;
+  }
   const urnDiam = (spec.origDiamMm * scale).toFixed(1);
   const urnH = (spec.origHeightMm * scale).toFixed(1);
   const lidDiam = (spec.lidOrigDiamMm * scale).toFixed(1);
@@ -344,9 +389,12 @@ function showStl(buffer, model, loadedScale) {
 }
 
 // ---------- UI
-function setStatus(msg, err = false) { status.textContent = msg; status.className = err ? "err" : ""; }
+function setStatus(msg, state = "") {
+  status.textContent = msg;
+  status.className = state === true ? "err" : (state || "");
+}
 function busy(b) {
-  previewBtn.disabled = downloadBothBtn.disabled = downloadModelBtn.disabled = downloadLidBtn.disabled = b;
+  previewBtn.disabled = downloadBothBtn.disabled = modeMasterBtn.disabled = modeLicenseeBtn.disabled = b;
   input.disabled = modelSelect.disabled = weightSlider.disabled = weightInput.disabled = b;
 }
 input.addEventListener("input", () => { $("count").textContent = input.value.length; });
@@ -361,7 +409,7 @@ weightInput.addEventListener("input", () => {
   }
 });
 let actionBtnPointerDown = false;
-for (const btn of [previewBtn, downloadBothBtn, downloadModelBtn, downloadLidBtn]) {
+for (const btn of [previewBtn, downloadBothBtn, modeMasterBtn, modeLicenseeBtn]) {
   btn.addEventListener("pointerdown", () => { actionBtnPointerDown = true; });
   btn.addEventListener("pointercancel", () => { actionBtnPointerDown = false; });
 }
@@ -383,18 +431,18 @@ modelSelect.addEventListener("change", () => {
   if (input.value.trim()) preview();
 });
 
-async function call(endpoint, exportMode = "model_and_lid") {
+async function call(endpoint, extraBody = {}) {
   const text = input.value.trim();
   const model = modelSelect.value;
   const weightKg = parseFloat(weightSlider.value);
-  if (!text && (endpoint === "/api/preview" || exportMode !== "lid_only")) {
-    setStatus("Please enter some text.", true);
+  if (!text) {
+    setStatus("Please enter some text.", "err");
     return null;
   }
   const res = await fetch(endpoint, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ text, model, weightKg, exportMode }),
+    body: JSON.stringify({ text, model, weightKg, exportMode: "model_and_lid", ...extraBody }),
   });
   if (!res.ok) {
     let msg = res.statusText || `HTTP ${res.status}`;
@@ -412,41 +460,108 @@ async function preview() {
   const { scale, wKg, capMl, spec } = computeSizing();
   busy(true); setStatus(`Building Model & Lid preview (${wKg.toFixed(1)} kg · ${Math.round(capMl)} mL)…`);
   try {
-    const res = await call("/api/preview", "model_and_lid");
+    const res = await call("/api/preview");
     if (res) {
       showStl(await res.arrayBuffer(), model, scale);
       const lidDiam = res.headers.get("X-Lid-Diam-Mm") || (spec.lidOrigDiamMm * scale).toFixed(1);
       setStatus(`Preview ready (Urn + Ø ${lidDiam} mm Lid). Drag to rotate, scroll to zoom.`);
     }
-  } catch (e) { setStatus(e.message, true); } finally { busy(false); }
+  } catch (e) { setStatus(e.message, "err"); } finally { busy(false); }
 }
 
-async function download(exportMode) {
+async function download3mf(checkoutSessionId = "") {
   const model = modelSelect.value;
   const { wKg, capMl } = computeSizing();
-  const modeLabel = exportMode === "model_and_lid" ? "Model & Lid" : (exportMode === "lid_only" ? "Matching Lid" : "Model Only");
-  busy(true); setStatus(`Generating ${modeLabel} STL (${wKg.toFixed(1)} kg · ${Math.round(capMl)} mL)…`);
+  busy(true); setStatus(`Generating Bambu Studio .3mf (${wKg.toFixed(1)} kg · ${Math.round(capMl)} mL)…`);
   const t0 = performance.now();
   try {
-    const res = await call("/api/engrave", exportMode);
+    const res = await call("/api/engrave", { exportFormat: "3mf", checkoutSessionId });
     if (res) {
       const hdrName = res.headers.get("X-Filename");
       const name = decodeURIComponent(res.headers.get("X-Text") || "engraved").replace(/ /g, "_");
-      const fileName = hdrName ? decodeURIComponent(hdrName) : `${model}_${exportMode}_${name}_${wKg.toFixed(1)}kg.stl`;
+      const fileName = hdrName ? decodeURIComponent(hdrName) : `${model}_With_Lid_${name}_${wKg.toFixed(1)}kg.3mf`;
       const blob = await res.blob();
       const a = document.createElement("a");
       a.href = URL.createObjectURL(blob); a.download = fileName;
       document.body.appendChild(a); a.click(); a.remove();
       setTimeout(() => URL.revokeObjectURL(a.href), 60000);
-      setStatus(`Downloaded ${fileName} (${(blob.size / 1e6).toFixed(1)} MB) in ${((performance.now() - t0) / 1000).toFixed(1)} s.`);
+      setStatus(`Downloaded ${fileName} (${(blob.size / 1e6).toFixed(1)} MB) in ${((performance.now() - t0) / 1000).toFixed(1)} s.`, "ok");
     }
-  } catch (e) { setStatus(e.message, true); } finally { busy(false); }
+  } catch (e) { setStatus(e.message, "err"); } finally { busy(false); }
+}
+
+async function handleDownloadClick() {
+  if (appMode === "master") {
+    await download3mf("");
+    return;
+  }
+  const text = input.value.trim();
+  const model = modelSelect.value;
+  const weightKg = parseFloat(weightSlider.value);
+  const comm = computeCommissionEur(weightKg);
+  if (!text) {
+    setStatus("Please enter some text.", "err");
+    return;
+  }
+  busy(true);
+  setStatus(`Opening Stripe Checkout (€${comm.amountEur.toFixed(2)})…`);
+  try {
+    const res = await call("/api/checkout/create");
+    if (!res) { busy(false); return; }
+    const data = await res.json();
+    const targetUrl = new URL(String(data.checkoutUrl || ""));
+    if (targetUrl.origin !== "https://checkout.stripe.com") {
+      throw new Error("Blocked unexpected checkout redirect URL.");
+    }
+    sessionStorage.setItem("pendingUrnOrder", JSON.stringify({ model, weightKg, text }));
+    window.location.href = targetUrl.toString();
+  } catch (e) {
+    setStatus(e.message, "err");
+    busy(false);
+  }
+}
+
+async function switchMode(targetMode) {
+  if (!isMasterHost || targetMode === appMode) return;
+  busy(true);
+  try {
+    const res = await fetch("/api/mode", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ mode: targetMode }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || "Failed to switch mode");
+    appMode = data.appMode;
+    await refreshCatalogAfterModeSwitch();
+    setStatus(`Switched to ${appMode === "master" ? "Master (no paywall)" : "Licensee (Stripe paywall active)"} mode.`);
+  } catch (e) {
+    setStatus(e.message, "err");
+  } finally {
+    busy(false);
+  }
 }
 
 previewBtn.onclick = preview;
-downloadBothBtn.onclick = () => download("model_and_lid");
-downloadModelBtn.onclick = () => download("model_only");
-downloadLidBtn.onclick = () => download("lid_only");
+downloadBothBtn.onclick = handleDownloadClick;
+modeMasterBtn.onclick = () => switchMode("master");
+modeLicenseeBtn.onclick = () => switchMode("licensee");
+
+function updateModeBarUI() {
+  modeBar.classList.toggle("visible", isMasterHost);
+  modeMasterBtn.classList.toggle("active", appMode === "master");
+  modeLicenseeBtn.classList.toggle("active", appMode === "licensee");
+  if (!stripeConfigured) {
+    stripeBadge.textContent = "No Stripe Key";
+    stripeBadge.className = "mode-badge warn";
+  } else if (stripeTestMode) {
+    stripeBadge.textContent = "Stripe Test";
+    stripeBadge.className = "mode-badge";
+  } else {
+    stripeBadge.textContent = "Stripe Live";
+    stripeBadge.className = "mode-badge";
+  }
+}
 
 function syncModelsFromStatus(s, isInitial = false) {
   if (typeof s.mlPerKg === "number" && Number.isFinite(s.mlPerKg) && s.mlPerKg > 0) mlPerKg = s.mlPerKg;
@@ -464,13 +579,25 @@ function syncModelsFromStatus(s, isInitial = false) {
     input.maxLength = s.maxChars;
     $("maxChars").textContent = String(s.maxChars);
   }
+  if (typeof s.appMode === "string") appMode = s.appMode;
+  isMasterHost = Boolean(s.isMasterHost);
+  stripeConfigured = Boolean(s.stripeConfigured);
+  stripeTestMode = Boolean(s.stripeTestMode);
+  if (Array.isArray(s.commissionTiers) && s.commissionTiers.length) commissionTiers = s.commissionTiers;
+  updateModeBarUI();
+
   if (!Array.isArray(s.models) || s.models.length === 0) return;
+
+  const hasBreeds = s.models.some((m) => m.id !== "base");
+  const visibleModels = (appMode === "licensee" && hasBreeds)
+    ? s.models.filter((m) => m.id !== "base")
+    : s.models;
 
   const current = modelSelect.value;
   let newlyAddedId = null;
   modelSelect.replaceChildren();
   const incomingIds = new Set();
-  for (const m of s.models) {
+  for (const m of visibleModels) {
     incomingIds.add(m.id);
     if (!isInitial && m.id !== "base" && !knownModelIds.has(m.id)) {
       newlyAddedId = m.id;
@@ -492,6 +619,9 @@ function syncModelsFromStatus(s, isInitial = false) {
     if (m.id === current) opt.selected = true;
     modelSelect.appendChild(opt);
   }
+  if (!incomingIds.has(modelSelect.value) && visibleModels.length > 0) {
+    modelSelect.value = visibleModels[0].id;
+  }
   knownModelIds.clear();
   for (const id of incomingIds) knownModelIds.add(id);
 
@@ -508,6 +638,63 @@ function syncModelsFromStatus(s, isInitial = false) {
   } else {
     updateSliderReadout(true);
   }
+}
+
+async function refreshCatalogAfterModeSwitch() {
+  const res = await fetch("/api/status", { cache: "no-store" });
+  if (!res.ok) return;
+  const s = await res.json();
+  if (s.ready && !s.error) syncModelsFromStatus(s, false);
+}
+
+async function handleStripeReturn() {
+  const params = new URLSearchParams(window.location.search);
+  const sid = params.get("stripe_session_id");
+  const cancelled = params.get("stripe_cancelled");
+  if (!sid && !cancelled) return false;
+
+  history.replaceState(null, "", window.location.pathname);
+  let saved = null;
+  try { saved = JSON.parse(sessionStorage.getItem("pendingUrnOrder") || "null"); } catch {}
+  sessionStorage.removeItem("pendingUrnOrder");
+
+  if (cancelled) {
+    if (saved) {
+      if (saved.model && MODEL_SPECS[saved.model]) modelSelect.value = saved.model;
+      if (saved.weightKg) setWeightKg(saved.weightKg, true);
+      if (saved.text) { input.value = saved.text; $("count").textContent = String(input.value.length); }
+    }
+    setStatus("Payment cancelled — ready when you are.");
+    return true;
+  }
+
+  busy(true);
+  setStatus("Verifying Stripe payment…");
+  try {
+    const res = await fetch(`/api/checkout/session?session_id=${encodeURIComponent(sid)}`, { cache: "no-store" });
+    const info = await res.json();
+    if (!res.ok) throw new Error(info.error || "Could not verify Stripe session.");
+    const mId = info.model || (saved && saved.model);
+    const wKg = info.weightKg || (saved && saved.weightKg);
+    const txt = info.text || (saved && saved.text) || "";
+    if (mId && MODEL_SPECS[mId]) modelSelect.value = mId;
+    if (wKg) setWeightKg(wKg, true);
+    input.value = txt;
+    $("count").textContent = String(txt.length);
+    setCameraForModel(modelSelect.value);
+    if (!info.paid) {
+      setStatus("Stripe payment was not completed.", "err");
+      busy(false);
+      return true;
+    }
+    setStatus(`Payment confirmed (€${Number(info.amountEur || 0).toFixed(2)})! Downloading Bambu .3mf…`, "ok");
+    await preview();
+    await download3mf(sid);
+  } catch (e) {
+    setStatus(e.message, "err");
+    busy(false);
+  }
+  return true;
 }
 
 let isReady = false;
@@ -539,21 +726,24 @@ let pollFailures = 0;
     const s = await res.json();
     pollFailures = 0;
     if (s.error) {
-      setStatus(s.error, true);
+      setStatus(s.error, "err");
       return;
     }
     if (s.ready) {
       isReady = true;
       syncModelsFromStatus(s, true);
       busy(false);
-      setStatus("Ready. Choose a model, adjust weight, enter a name, and click Preview Model & Lid.");
-      input.focus();
+      const handledReturn = await handleStripeReturn();
+      if (!handledReturn) {
+        setStatus("Ready. Choose a model, adjust weight, enter a name, and click Preview Model & Lid.");
+        input.focus();
+      }
       return;
     }
   } catch {
     pollFailures += 1;
     if (pollFailures >= 5) {
-      setStatus("Server unreachable — check that python server.py is running.", true);
+      setStatus("Server unreachable — check that python server.py is running.", "err");
     }
   }
   setTimeout(poll, 1000);

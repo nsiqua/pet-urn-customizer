@@ -4,10 +4,22 @@ __pycache__/
 .venv/
 venv/
 
-# 3D models: the blank base is large (184 MB, over GitHub's 100 MB limit) and
-# private; generated engravings are build outputs. Keep all STLs out of git.
+# 3D models & exports: STLs and generated 3MFs/zips are large or build outputs.
 *.stl
 *.STL
+*.3mf
+*.3MF
+*.zip
+*.tmp
+.*.tmp
+dist/
+server_error.log
+
+# Secrets, local licensing state, and runtime update state (NEVER commit)
+stripe_config.json
+master.key
+.paid_sessions.json
+.app_version.json
 
 # OS / editor
 .DS_Store

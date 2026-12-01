@@ -6,72 +6,38 @@
 ---
 
 ## 1. Purpose of This Document
-This file defines the architecture rules, invariants, workflows, and guardrails for AI agents working on the `pet-urn-customizer` repository. Read `memory.md` and `prd.md` before planning or making structural changes.
+Architecture rules, invariants, workflows, and security guardrails for agents working on `pet-urn-customizer`.
 
 ---
 
 ## 2. Codebase Map
 | File | Role | Key Responsibilities |
 |---|---|---|
-| `catalog.py` | Dynamic Model Discovery | Auto-discovers any `<Breed>_Complete_Blank.stl` + `<Breed>_Lid.stl` files in `WORKSPACE_DIR`, classifies Cat/Dog/Pet labels (`KNOWN_CAT_SLUGS` / `KNOWN_DOG_SLUGS`), and syncs `MODEL_SPECS` in-place while keeping `"base"` last. |
-| `stl_io.py` | STL I/O & Mesh Transforms | Reads/validates binary STL files, parses `BLANKv1` headers, sanitizes filename components, serializes STL byte payloads, decimates preview meshes, and assembles preview/full STLs. |
-| `engraver.py` | Core Geometry & CSG Engine | Loads & caches base, screw-cover lid, and breed blanks, live-scans new/overwritten STL files via `Base.refresh_catalog()` (`st_mtime_ns`, `st_size`), measures outer wall profile $r(z)$, detects facial symmetry, scales urn & lid by weight, and cuts surface-normal text (`build_cutter`). |
-| `server.py` | Local HTTP Server | Serves `index.html` (`GET /`), hot-scanned model catalog & readiness (`GET /api/status` with `Cache-Control: no-store`), fast combined Model + Lid preview (`POST /api/preview`), and full-resolution downloads (`POST /api/engrave`). Hot-reloads `engraver.py`, `catalog.py`, and `stl_io.py`. |
-| `index.html` | Single-Page Frontend | Dark-mode UI with auto-refreshed Breed/Model Selector (syncs on page load and browser tab `focus`/`visibilitychange`), Pet Weight Slider (`1.5–12.0 kg`), live Urn + Lid dimension cards, 3D side-by-side Model + Lid preview, and 3 download options. |
-| `tests/test_engraver.py` | Automated Tests | Unit and HTTP API integration tests covering `BLANKv1` parsing, multi-breed loading, symmetry alignment, adaptive lid scaling, and all 3 export modes. |
-| `requirements.txt` | Python Dependencies | `numpy>=2.0`, `trimesh>=4.0`, `manifold3d>=3.0`, `matplotlib>=3.8`, `fonttools>=4.40`. |
-| `README.md` | User Documentation | Setup, CLI usage, model table, and high-level explanation. |
+| `catalog.py` | Dynamic Model Discovery | Auto-discovers `<Breed>_Complete_Blank.stl` + `<Breed>_Lid.stl` in `WORKSPACE_DIR`, provides verified 30-breed typical weights (`BREED_TYPICAL_WEIGHTS_KG`), and syncs `MODEL_SPECS`. |
+| `stl_io.py` | STL I/O & Mesh Transforms | Reads/validates binary STL files, parses `BLANKv1` headers, flips lids 180° for printability (`flip_lid_for_printing()`), decimates previews, and transforms mesh arrays. |
+| `engraver.py` | Core Geometry & CSG Engine | Loads/caches `Base with Screw2.stl`, lazy-loads breed blanks (`LRU=1`), computes conformal text cuts (`build_cutter`), and exposes `engrave()` + `engrave_bambu_3mf()`. Kept `< 800` lines. |
+| `bambu_export.py` | Bambu `.3mf` Packager | Parallel-DEFLATE builds `.3mf` (`object_11.model` Lid + `object_12.model` Boolean-engraved Urn), collision-free plate layout (`compute_plate_layout`), external-only `tree(auto)` supports, and `enable_support="0"` on the Lid. |
+| `licensing.py` | Paywall & Mode Gate | Enforces `master.key`-gated `master` vs `licensee` mode, EUR commission tiers, order fingerprinting (`compute_order_hash`), Stripe Checkout Session creation, and paid verification/caching (`.paid_sessions.json`). |
+| `updater.py` | GitHub Auto-Updater | Startup code sync (`main.zip` or `git`) + `models_manifest.json` breed release downloader with HTTPS GitHub allowlist, atomic zip-slip rejection, SHA-256 verification, and protected-file preservation. |
+| `server.py` | Local HTTP Server | Serves UI (`GET /`), `/api/status`, `/api/preview`, `/api/mode`, `/api/checkout/create`, `/api/checkout/session`, and `/api/engrave` (`.3mf`/`.stl`, with Licensee 402 paywall & localhost CSRF Origin checks). Hot-reloads Python modules while preserving `_base` and `_license_mgr`. |
+| `index.html` | Single-Page Frontend | Mode toggle (only when `isMasterHost`), typical-weight & inline `#weightInput` (`1.0–75.0 kg`), dynamic `Commission (EUR)` vs `Urn & Lid Scale` card, single `Download Model and Lid` `.3mf` flow, and Stripe Checkout redirect/return handling. |
+| `Launch Pet Urn Customizer.bat` + `scripts/bootstrap_and_run.ps1` | Desktop Launcher | Bootstraps `.venv` if needed, runs `updater.py`, starts `server.py`, and opens Edge/Chrome in standalone `--app` window mode. |
+| `publish_breed_release.py` & `build_licensee_package.py` | Owner Distribution Tools | Uploads breed `.zip` packs to GitHub Releases (`models_manifest.json`) and builds `dist/Pet_Urn_Customizer_Licensee_Windows.zip` without leaking `master.key`. |
 
 ---
 
-## 3. Critical Technical Invariants (DO NOT BREAK)
+## 3. Critical Technical & Security Invariants (DO NOT BREAK)
 
-### 3.1 Do Not Run Boolean CSG on the Cat Body Mesh
-- Breed blanks (e.g. `Domestic_Shorthair_Complete_Blank.stl`, ~290 MB, 5.80M triangles, `BLANKv1` header) contain non-manifold sculpted geometry in the cat body (first `body_tris` triangles).
-- **Always** perform boolean CSG exclusively on the manifold base mesh (`Base with Screw2.stl`, 3,679,726 triangles) or its revolved preview proxy (`base.preview`).
-- Reassemble the full Cat Urn by transforming the engraved base records via `stl_io.transform_base_records_to_cat_space()` and concatenating with the scaled `cat_body_records` and `cat_disc_records`.
+### 3.1 Geometry, Orientation & Single-Plate Coordinates
+- **Do Not Boolean CSG Breed Bodies:** Always perform boolean CSG on `Base with Screw2.stl` (`3,684,056` tris) or `base.preview`.
+- **Canonical Lid vs Flipped Runtime Lid:** `<Breed>_Lid.stl` on disk stores raw orientation; `Base._load_lid()` calls `flip_lid_for_printing()` once on load (`Z = 0` flat back face, handle facing `+Z`). Therefore `bambu_export.py` MUST keep `lid_rec` upright (`1 0 0 0 1 0 0 0 1 ...` in `<build>`) and must NEVER double-flip it.
+- **Keep Urn Facing Plate Front (`-Y`):** `bambu_export.py` rotates cat/dog urns by `-pi/2 - text_azimuth_rad` (and standalone base by `pi`) so engraved text faces `-Y` (Bambu Studio camera Front).
 
-### 3.2 Preserve In-Memory Mesh Caching & Hot-Reload
-- Loading `Base with Screw2.stl` takes **~12 seconds**; breed blanks are loaded lazily on first use (~2–4 s each, 1-breed LRU cache).
-- `server.py` uses `_current_engraver()` to reload `engraver.py` without re-reading the STL files from disk by migrating `engraver._base` across reloads.
-- If you add new attributes to `Base.__init__()`, ensure `_current_engraver()` backfills or initializes them when hot-reloading an existing `cached_base` instance (or document when a server restart is required).
+### 3.2 Licensing, Secrets & Network Boundaries
+- **Public Repo (`nsiqua/pet-urn-customizer`):** NEVER commit `*.stl`, `*.3mf`, `*.zip`, `stripe_config.json`, `master.key`, `.paid_sessions.json`, `.app_version.json`, or `dist/`.
+- **Host-Locked Mode Control:** Without non-empty `master.key` on disk, `LicenseManager` MUST stay locked in `licensee` mode and `/api/mode` MUST return `403`.
+- **Stripe Payment Enforcement:** In `licensee` mode, `POST /api/engrave` MUST reject `exportMode != "model_and_lid"` (`400`) and verify `checkoutSessionId` against Stripe (`402` if missing/unpaid/underpaid/hash-mismatched) BEFORE running expensive CSG/3MF generation.
+- **No Live Port Probing or Server Ownership:** Never run `server.py` on `:8000` from Antigravity. Unit tests MUST bind `("127.0.0.1", 0)`.
 
-### 3.3 Pre-Compensate Cutter Dimensions for Scaling
-- Boolean subtraction occurs in the **unscaled** `Base` coordinate frame; uniform scaling by `scale_factor` ($s$) happens during STL record export.
-- Any physical dimension target on the final printed model (e.g., `CAP_HEIGHT = 10.0 mm`, `DEPTH = 1.0 mm`, `EDGE_MARGIN = 0.3 mm`, `OVERSHOOT = 1.0 mm`, `REFINE_LEN = 0.4 mm`) **must** be divided by `scale_factor` when constructing the cutter in unscaled space.
-
-### 3.4 Coordinate Frame Conventions
-- **Units:** Millimetres (`mm`) everywhere.
-- **Slicer / Three.js Convention:** **Z-up**.
-- **Base Local Frame (`Base with Screw2.stl`):** Centered at $XY = (0, 0)$, $Z \in [-5.7975, +6.0025]\text{ mm}$. Front engraving angle `FRONT_ANGLE = 0.0` places text on the $+Y$ side reading left-to-right when viewed from $+Y$.
-- **Cat Urn Full Export Frame:** Centered on a standard build plate at $XY = (128.0, 128.0)\text{ mm}$, with bottom at $Z = 0.0\text{ mm}$ (`cat_z_shift = -z_min = +5.797501 mm`).
-- **Cat Urn Preview Frame:** Centered at $XY = (0.0, 0.0)\text{ mm}$, $Z \ge 0.0\text{ mm}$, and rotated in XY so the cat's face and engraving face $+Y$ toward the Three.js camera.
-
-### 3.5 Git & Large File Hygiene
-- **Never commit `.stl` files.** All `*.stl` and `*.STL` files are git-ignored because source models are proprietary and exceed GitHub's 100 MB limit (~184 MB and ~377 MB), and generated STLs are build artifacts.
-- Keep `memory.md`, `agent.md`, `prd.md`, and `README.md` synchronized when parameters, API contracts, or features change.
-
----
-
-## 4. Development & Verification Workflows
-
-### Running the Web Server
-```powershell
-python server.py
-# Opens on http://localhost:8000 (127.0.0.1:8000)
-```
-
-### Running CLI Engraving Tests
-```powershell
-# Full Cat Urn with default weight (4.5 kg)
-python engraver.py "Charlie" cat 4.5
-
-# Standalone Base with custom weight (6.0 kg)
-python engraver.py "Charlie" base 6.0
-```
-
-### Performance Targets
-- **Startup Model Load:** $\le 20\text{ s}$ (background thread; `/api/status` returns `{"ready": false}` until loaded).
-- **Browser Preview (`POST /api/preview`):** $\le 1.0\text{ s}$ response time (~12–15 MB binary STL payload).
-- **Full Export (`POST /api/engrave`):** $\le 6.0\text{ s}$ response time (~183 MB for base, ~376 MB for cat urn).
-- **Vectorized Operations:** Always use vectorized `numpy` operations for vertex/normal manipulation and binary STL packing (`_STL_DTYPE`). Never iterate over millions of triangles in Python loops.
+### 3.3 Updater Security
+- `updater.py` MUST allowlist only `https://` URLs on GitHub hosts, validate ALL zip entries for `..` / path escape BEFORE writing to disk, never overwrite `PROTECTED_LOCAL_FILES` or `*.stl`, and verify `sha256` on model packs before replacing `.stl` files.

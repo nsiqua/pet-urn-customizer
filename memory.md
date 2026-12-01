@@ -1,8 +1,8 @@
 # Project Memory (`memory.md`)
 
-> **Last Updated:** 2026-11-17  
+> **Last Updated:** 2026-12-01  
 > **Repository:** `pet-urn-customizer` (Pet Urn Customizer)  
-> **Status:** Active MVP (Multi-Breed + Adaptive Lid Support)
+> **Status:** Active MVP + Licensee Edition (.3mf, Stripe EUR Paywall, GitHub Updater)
 
 ---
 
@@ -57,6 +57,11 @@
 - **Hot-Reloading & Live Blank Auto-Discovery (`catalog.py`, `engraver.py`, `server.py`):**
   - `server.py` checks `engraver.py`, `catalog.py`, and `stl_io.py` modification times on each request and reloads them via `importlib.reload()` while preserving the heavy `_base` singleton in memory.
   - `Base.refresh_catalog()` scans `WORKSPACE_DIR` for any `<Breed>_Complete_Blank.stl` + `<Breed>_Lid.stl` files on every `/api/status`, `/api/preview`, and `/api/engrave` call, tracking `(st_mtime_ns, st_size)` so newly deployed or overwritten blanks from `blank-generator`'s **Send to Customizer** button appear immediately on browser refresh or tab focus without restarting `:8000`.
+
+### 2.6 Licensee Mode, Ready-to-Print Bambu `.3mf` Export & Zero-Cost Distribution
+- **Output Format (`bambu_export.py`):** UI clicks export a single `.3mf` archive containing the Boolean-engraved Urn (`object id="5"`) facing `-Y` and the upright handle-up Lid (`object id="2"` with `enable_support="0"`), plus `Metadata/project_settings.config` patched with `enable_support="1"`, `support_type="tree(auto)"`, `support_threshold_angle="15"`, `support_on_build_plate_only="1"`, `support_critical_regions_only="1"`, and `different_settings_to_system` overrides so only external supports (no internal trees) generate in Bambu Studio. Collision-free `compute_plate_layout()` uses side-by-side (`4.5 kg`), diagonal (`9.5 kg` Dachshund), or automatic 2-plate split (`60 kg` giant breeds).
+- **Master vs Licensee Gate & Stripe Paywall (`licensing.py`):** Presence of local git-ignored `master.key` unlocks the in-app `Master | Licensee` switcher (`isMasterHost = True`). Distributed packages omit `master.key`, locking the app to `licensee` mode, hiding `"base"` when breeds exist, replacing `Urn & Lid Scale` with tiered EUR commission (`<= 6 kg: €3.20`, `6–10 kg: €4.30`, `> 10 kg: €6.00`), and verifying Stripe Checkout Sessions (`payment_status == "paid"`, `currency == "eur"`, `amount_total`, and SHA-256 `order_hash` binding `model|weight|text`) before generating the `.3mf` (`402` on missing/mismatched payment).
+- **Zero-Cost Desktop Launcher & Auto-Updater (`updater.py`, `Launch Pet Urn Customizer.bat`, `build_licensee_package.py`):** Launcher bootstraps `.venv`, runs `updater.py` (fetching GitHub `main.zip` code updates and `models_manifest.json` GitHub Release breed STL packs with SHA-256 checks while preserving `stripe_config.json`, `master.key`, and `.paid_sessions.json`), and opens Edge/Chrome in standalone `--app` window mode.
 
 ---
 

@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any
 
 import engraver
+import licensing
 
 logger = logging.getLogger(__name__)
 
@@ -28,12 +29,17 @@ INDEX = Path(__file__).with_name("index.html")
 ENGR_FILE = Path(__file__).with_name("engraver.py")
 CAT_FILE = Path(__file__).with_name("catalog.py")
 STL_FILE = Path(__file__).with_name("stl_io.py")
+BAMBU_FILE = Path(__file__).with_name("bambu_export.py")
+LIC_FILE = Path(__file__).with_name("licensing.py")
 ERROR_LOG = Path(__file__).with_name("server_error.log")
 _engr_mtime = ENGR_FILE.stat().st_mtime
 _cat_mtime = CAT_FILE.stat().st_mtime if CAT_FILE.exists() else 0.0
 _stl_mtime = STL_FILE.stat().st_mtime if STL_FILE.exists() else 0.0
+_bambu_mtime = BAMBU_FILE.stat().st_mtime if BAMBU_FILE.exists() else 0.0
+_lic_mtime = LIC_FILE.stat().st_mtime if LIC_FILE.exists() else 0.0
 _RELOAD_LOCK = threading.Lock()
 _BASE_LOCK = engraver._LOCK
+_license_mgr = licensing.LicenseManager()
 _load_error: str | None = None
 
 
@@ -64,13 +70,29 @@ def _backfill_base(cached_base: Any, eng: types.ModuleType) -> Any:
 
 
 def _current_engraver() -> types.ModuleType:
-    """Reload `engraver.py` / `catalog.py` / `stl_io.py` if modified, preserving `_base` and `_LOCK`."""
-    global _engr_mtime, _cat_mtime, _stl_mtime
+    """Reload core Python modules if modified, preserving `_base`, `_LOCK`, and `_license_mgr`."""
+    global _engr_mtime, _cat_mtime, _stl_mtime, _bambu_mtime, _lic_mtime, _license_mgr
     with _RELOAD_LOCK:
         mtime = ENGR_FILE.stat().st_mtime
         c_mtime = CAT_FILE.stat().st_mtime if CAT_FILE.exists() else 0.0
         s_mtime = STL_FILE.stat().st_mtime if STL_FILE.exists() else 0.0
-        if mtime != _engr_mtime or c_mtime != _cat_mtime or s_mtime != _stl_mtime:
+        b_mtime = BAMBU_FILE.stat().st_mtime if BAMBU_FILE.exists() else 0.0
+        l_mtime = LIC_FILE.stat().st_mtime if LIC_FILE.exists() else 0.0
+        if l_mtime != _lic_mtime:
+            prev_mode = _license_mgr.app_mode
+            prev_pending = dict(_license_mgr._pending_orders)
+            importlib.reload(licensing)
+            _license_mgr = licensing.LicenseManager(
+                workspace_dir=_license_mgr.workspace_dir,
+                stripe_config_path=_license_mgr.stripe_config_path,
+                master_key_path=_license_mgr.master_key_path,
+                paid_sessions_path=_license_mgr.paid_sessions_path,
+            )
+            if _license_mgr.is_master_host and prev_mode in ("master", "licensee"):
+                _license_mgr._app_mode = prev_mode
+            _license_mgr._pending_orders = prev_pending
+            _lic_mtime = l_mtime
+        if mtime != _engr_mtime or c_mtime != _cat_mtime or s_mtime != _stl_mtime or b_mtime != _bambu_mtime:
             with _BASE_LOCK:
                 cached_base = engraver._base
                 importlib.reload(engraver)
@@ -78,11 +100,14 @@ def _current_engraver() -> types.ModuleType:
                 if cached_base is not None:
                     cached_base = _backfill_base(cached_base, engraver)
                 engraver._base = cached_base
-                _engr_mtime = mtime
-                _cat_mtime = c_mtime
-                _stl_mtime = s_mtime
-                logger.info("[server] reloaded engraver.py + catalog.py + stl_io.py")
+                _engr_mtime, _cat_mtime, _stl_mtime, _bambu_mtime = mtime, c_mtime, s_mtime, b_mtime
+                logger.info("[server] reloaded customizer modules")
         return engraver
+
+
+def _current_license_mgr() -> licensing.LicenseManager:
+    _current_engraver()
+    return _license_mgr
 
 
 def _format_download_filename(
@@ -91,21 +116,92 @@ def _format_download_filename(
     export_mode: str,
     clean_name: str,
     sizing: dict[str, Any],
+    export_format: str = "stl",
 ) -> str:
-    """Build a sanitized ASCII-safe STL filename matching the requested export mode."""
+    """Build a sanitized ASCII-safe STL or 3MF filename matching the requested export mode."""
+    ext = "3mf" if export_format == "3mf" else "stl"
     base = eng._base
     spec = (base.get_spec(model) if base is not None and hasattr(base, "get_spec") else None) or eng.MODEL_SPECS[model]
     prefix = spec["file_prefix"]
     w_tag = f"{sizing['weightKg']:g}kg"
     if export_mode == "lid_only":
         if not clean_name.strip():
-            return f"{prefix}_Lid_{w_tag}.stl"
+            return f"{prefix}_Lid_{w_tag}.{ext}"
         safe_name = eng.safe_filename_part(clean_name, "Lid")
-        return f"{prefix}_Lid_{safe_name}_{w_tag}.stl"
+        return f"{prefix}_Lid_{safe_name}_{w_tag}.{ext}"
     safe_name = eng.safe_filename_part(clean_name, "engraved")
     if export_mode == "model_and_lid":
-        return f"{prefix}_With_Lid_{safe_name}_{w_tag}.stl"
-    return f"{prefix}_{safe_name}_{w_tag}.stl"
+        return f"{prefix}_With_Lid_{safe_name}_{w_tag}.{ext}"
+    return f"{prefix}_{safe_name}_{w_tag}.{ext}"
+
+
+def _is_valid_local_host(headers: Any, expected_port: int) -> bool:
+    """Reject DNS-rebinding or non-local Host headers."""
+    raw_host = str(headers.get("Host") or "").strip()
+    if not raw_host:
+        return True
+    parsed = urllib.parse.urlsplit(f"http://{raw_host}")
+    if parsed.username is not None or parsed.password is not None:
+        return False
+    if (parsed.hostname or "").lower() not in ("127.0.0.1", "localhost"):
+        return False
+    try:
+        port = parsed.port
+    except ValueError:
+        return False
+    return port in (None, expected_port)
+
+
+def _is_trusted_local_origin(headers: Any, expected_port: int) -> bool:
+    """Reject cross-origin / cross-port browser POSTs (localhost CSRF protection)."""
+    for h_name in ("Origin", "Referer"):
+        raw = headers.get(h_name)
+        if not raw:
+            continue
+        parsed = urllib.parse.urlsplit(raw)
+        try:
+            port = parsed.port
+        except ValueError:
+            return False
+        if (
+            parsed.scheme != "http"
+            or (parsed.hostname or "").lower() not in ("127.0.0.1", "localhost")
+            or port != expected_port
+        ):
+            return False
+    return True
+
+
+def _resolve_local_origin_url(headers: Any, expected_port: int) -> str:
+    """Derive a strictly validated `http://127.0.0.1:<port>` or `http://localhost:<port>` return URL."""
+    raw_host = str(headers.get("Host") or "").strip()
+    parsed = urllib.parse.urlsplit(f"http://{raw_host}")
+    host_name = (parsed.hostname or "").lower()
+    if host_name in ("127.0.0.1", "localhost") and parsed.username is None and parsed.password is None:
+        return f"http://{host_name}:{parsed.port or expected_port}"
+    return f"http://{HOST}:{expected_port}"
+
+
+def _read_json_object(headers: Any, rfile: Any) -> dict[str, Any]:
+    """Read and strictly validate an `application/json` object body without non-standard constants."""
+    ctype = str(headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+    if ctype != "application/json":
+        raise engraver.EngraveError("Content-Type must be application/json.")
+    try:
+        length = int(headers.get("Content-Length", 0))
+    except ValueError as exc:
+        raise engraver.EngraveError("Invalid Content-Length header.") from exc
+    if length < 0 or length > MAX_BODY_BYTES:
+        raise engraver.EngraveError("Invalid request body size.")
+    raw = rfile.read(length) if length > 0 else b"{}"
+    try:
+        text_body = (raw or b"{}").decode("utf-8")
+        payload = json.loads(text_body, parse_constant=_reject_json_constant)
+    except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
+        raise engraver.EngraveError("Request body must be valid JSON.") from exc
+    if not isinstance(payload, dict):
+        raise engraver.EngraveError("JSON request body must be an object.")
+    return payload
 
 
 def _reject_json_constant(token: str) -> Any:
@@ -117,36 +213,27 @@ def _parse_engrave_request(
     headers: Any,
     rfile: Any,
     eng: types.ModuleType,
-) -> tuple[str, str, str, Any]:
-    """Read and strictly validate `/api/preview` and `/api/engrave` JSON payloads."""
-    try:
-        length = int(headers.get("Content-Length", 0))
-    except ValueError as exc:
-        raise eng.EngraveError("Invalid Content-Length header.") from exc
-    if length < 0 or length > MAX_BODY_BYTES:
-        raise eng.EngraveError("Invalid request body size.")
-    raw = rfile.read(length) if length > 0 else b"{}"
-    try:
-        text_body = (raw or b"{}").decode("utf-8")
-        payload = json.loads(text_body, parse_constant=_reject_json_constant)
-    except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
-        raise eng.EngraveError("Request body must be valid JSON.") from exc
-    if not isinstance(payload, dict):
-        raise eng.EngraveError("JSON request body must be an object.")
+) -> tuple[str, str, str, Any, str, str]:
+    """Read and strictly validate `/api/preview`, `/api/checkout/create`, and `/api/engrave` payloads."""
+    payload = _read_json_object(headers, rfile)
 
     def _str_field(key: str, default: str) -> str:
         val = payload.get(key, default)
         if val is None:
             return default
         if not isinstance(val, str):
-            raise eng.EngraveError(f"Field '{key}' must be a string.")
+            raise engraver.EngraveError(f"Field '{key}' must be a string.")
         return val
 
     text = _str_field("text", "")
     model = _str_field("model", "cat")
     export_mode = _str_field("exportMode", "model_and_lid")
+    export_format = _str_field("exportFormat", "stl").lower()
+    if export_format not in ("stl", "3mf"):
+        raise eng.EngraveError("Unsupported exportFormat.")
+    checkout_session_id = _str_field("checkoutSessionId", "")
     weight_kg = payload.get("weightKg", eng.DEFAULT_WEIGHT_KG)
-    return text, model, export_mode, weight_kg
+    return text, model, export_mode, weight_kg, export_format, checkout_session_id
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -154,6 +241,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
         for k, v in (extra or {}).items():
             self.send_header(k, v)
         self.end_headers()
@@ -163,15 +252,30 @@ class Handler(BaseHTTPRequestHandler):
         self._send(code, json.dumps({"error": msg}).encode("utf-8"), "application/json")
 
     def do_GET(self) -> None:
-        path = urllib.parse.urlsplit(self.path).path
+        if not _is_valid_local_host(self.headers, self.server.server_address[1]):
+            return self._error(403, "Invalid Host header.")
+        parsed_url = urllib.parse.urlsplit(self.path)
+        path = parsed_url.path
         if path in ("/", "/index.html"):
             try:
                 return self._send(200, INDEX.read_bytes(), "text/html; charset=utf-8", {"Cache-Control": "no-store"})
             except OSError:
                 logger.exception("[server] failed to read index.html")
                 return self._error(500, "Failed to load UI asset.")
+        if path == "/api/checkout/session":
+            qs = urllib.parse.parse_qs(parsed_url.query)
+            sid = (qs.get("session_id") or [""])[0]
+            try:
+                info = _current_license_mgr().fetch_checkout_session_status(sid)
+            except licensing.LicenseError as exc:
+                return self._error(400, str(exc))
+            except Exception:
+                logger.exception("[server] checkout session lookup failed")
+                return self._error(500, "Internal server error while checking payment status.")
+            return self._send(200, json.dumps(info).encode("utf-8"), "application/json", {"Cache-Control": "no-store"})
         if path == "/api/status":
             eng = _current_engraver()
+            lic_summary = _license_mgr.status_summary()
             base = eng._base
             ready = base is not None
             snap = (
@@ -211,6 +315,7 @@ class Handler(BaseHTTPRequestHandler):
                     "maxWeightKg": eng.MAX_WEIGHT_KG,
                     "mlPerKg": eng.ML_PER_KG,
                     "origCapacityMl": eng.ORIG_CAPACITY_ML,
+                    **lic_summary,
                 }).encode("utf-8"),
                 "application/json",
                 {"Cache-Control": "no-store"},
@@ -218,36 +323,86 @@ class Handler(BaseHTTPRequestHandler):
         self._error(404, "Not found")
 
     def do_POST(self) -> None:
+        srv_port = self.server.server_address[1]
+        if not _is_valid_local_host(self.headers, srv_port) or not _is_trusted_local_origin(self.headers, srv_port):
+            return self._error(403, "Forbidden cross-origin request.")
         path = urllib.parse.urlsplit(self.path).path
+        eng = _current_engraver()
+        lic = _license_mgr
+        if path == "/api/mode":
+            try:
+                payload = _read_json_object(self.headers, self.rfile)
+                lic.set_mode(payload.get("mode", ""))
+                return self._send(200, json.dumps(lic.status_summary()).encode("utf-8"), "application/json", {"Cache-Control": "no-store"})
+            except PermissionError as exc:
+                return self._error(403, str(exc))
+            except (eng.EngraveError, licensing.LicenseError) as exc:
+                return self._error(400, str(exc))
+            except Exception:
+                logger.exception("[server] mode change failed")
+                return self._error(500, "Internal server error while switching mode.")
+
+        if path == "/api/checkout/create":
+            try:
+                text, model, _, weight_kg, _, _ = _parse_engrave_request(self.headers, self.rfile, eng)
+                _, _, sizing = eng._resolve_model_sizing(model, "model_and_lid", weight_kg)
+                clean_name = eng.normalise_text(text)
+                base_obj = eng.get_base()
+                spec = base_obj.get_spec(model) or eng.MODEL_SPECS[model]
+                session = lic.create_checkout_session(
+                    model=model,
+                    model_label=spec["label"],
+                    weight_kg=sizing["weightKg"],
+                    clean_text=clean_name,
+                    origin_url=_resolve_local_origin_url(self.headers, srv_port),
+                )
+                return self._send(200, json.dumps(session).encode("utf-8"), "application/json", {"Cache-Control": "no-store"})
+            except (eng.EngraveError, licensing.LicenseError) as exc:
+                return self._error(400, str(exc))
+            except Exception:
+                logger.exception("[server] checkout creation failed")
+                return self._error(500, "Internal server error while creating checkout session.")
+
         if path not in ("/api/preview", "/api/engrave"):
             return self._error(404, "Not found")
-        eng = _current_engraver()
         try:
-            text, model, export_mode, weight_kg = _parse_engrave_request(self.headers, self.rfile, eng)
-            name, data, sizing = eng.engrave(
-                text,
-                preview=(path == "/api/preview"),
-                model=model,
-                weight_kg=weight_kg,
-                export_mode=export_mode,
-            )
+            text, model, export_mode, weight_kg, export_format, checkout_sid = _parse_engrave_request(self.headers, self.rfile, eng)
+            if path == "/api/engrave" and lic.app_mode == "licensee":
+                if export_mode != "model_and_lid":
+                    return self._error(400, "Licensee edition only supports Model and Lid export.")
+                _, _, check_sizing = eng._resolve_model_sizing(model, "model_and_lid", weight_kg)
+                clean_check = eng.normalise_text(text)
+                lic.verify_paid_session_for_order(checkout_sid, model, check_sizing["weightKg"], clean_check)
+
+            if path == "/api/engrave" and export_format == "3mf":
+                name, data, sizing = eng.engrave_bambu_3mf(text, model=model, weight_kg=weight_kg)
+                ctype = "application/vnd.ms-package.3dmanufacturing-3dmodel"
+            else:
+                name, data, sizing = eng.engrave(
+                    text, preview=(path == "/api/preview"), model=model, weight_kg=weight_kg, export_mode=export_mode,
+                )
+                ctype = "model/stl"
+        except licensing.LicenseError as exc:
+            return self._error(402, str(exc))
         except eng.EngraveError as exc:
             return self._error(400, str(exc))
         except Exception:
-            logger.exception("[server] engraving failed")
-            return self._error(500, "Internal server error while generating STL.")
+            logger.exception("[server] export failed")
+            return self._error(500, "Internal server error while generating export.")
 
-        filename = _format_download_filename(eng, model, export_mode, name, sizing)
+        eff_fmt = "3mf" if (path == "/api/engrave" and export_format == "3mf") else "stl"
+        filename = _format_download_filename(eng, model, export_mode, name, sizing, export_format=eff_fmt)
         self._send(
             200,
             data,
-            "model/stl",
+            ctype,
             {
                 "Content-Disposition": "attachment; filename*=UTF-8''" + urllib.parse.quote(filename),
                 "X-Filename": urllib.parse.quote(filename),
                 "X-Text": urllib.parse.quote(name),
                 "X-Model": model,
                 "X-Export-Mode": export_mode,
+                "X-Export-Format": eff_fmt,
                 "X-Weight-Kg": str(sizing["weightKg"]),
                 "X-Capacity-Ml": str(sizing["capacityMl"]),
                 "X-Scale": f"{sizing['scale']:.4f}",
