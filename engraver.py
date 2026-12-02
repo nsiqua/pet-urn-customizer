@@ -62,7 +62,8 @@ FONT_FILE = Path(r"C:\Windows\Fonts\arial.ttf")
 
 CAP_HEIGHT = 10.0          # mm, max height of letters (standard capital 'H' height = 10 mm)
 DEPTH = 1.0                # mm, cut depth measured along the surface normal
-MAX_CHARS = 15
+MAX_CHARS = 30
+MAX_FRONT_ARC_RAD = math.radians(150.0)  # keep curved inscriptions centered on front face
 OVERSHOOT = 1.0            # mm the cutter sticks out beyond the wall (clean cut)
 EDGE_MARGIN = 0.3          # mm, minimum margin from top/bottom faces of the scaled base
 REFINE_LEN = 0.4           # mm, max edge length before wrapping (smooth curvature)
@@ -629,8 +630,8 @@ def normalise_text(text: str) -> str:
     return text
 
 
-def _text_polygons(text: str, target_cap_height: float = CAP_HEIGHT) -> list[np.ndarray]:
-    """Build 2D glyph polygons scaled within `target_cap_height` and centered on x=0."""
+def _text_polygons(text: str, target_cap_height: float = CAP_HEIGHT, max_width: float | None = None) -> list[np.ndarray]:
+    """Build 2D glyph polygons scaled within `target_cap_height` and optional `max_width`, centered on x=0."""
     big = 1000.0
     cap = TextPath((0, 0), "H", size=big, prop=_FONT_PROPS).get_extents().height
     scale = target_cap_height / cap
@@ -642,38 +643,34 @@ def _text_polygons(text: str, target_cap_height: float = CAP_HEIGHT) -> list[np.
     span_y = (all_raw[:, 1].max() - all_raw[:, 1].min()) * scale
     if span_y > target_cap_height:
         scale *= target_cap_height / span_y
+    span_x = (all_raw[:, 0].max() - all_raw[:, 0].min()) * scale
+    if max_width is not None and max_width > 0 and span_x > max_width:
+        scale *= max_width / span_x
     polys = [p * scale for p in raw]
     allp = np.vstack(polys)
     cx = (allp[:, 0].min() + allp[:, 0].max()) / 2
     return [p - [cx, 0.0] for p in polys]
 
 
-def build_cutter(
-    text: str,
-    base: Base,
-    front_angle: float = FRONT_ANGLE,
-    scale_factor: float = 1.0,
-) -> m3d.Manifold:
+def build_cutter(text: str, base: Base, front_angle: float = FRONT_ANGLE, scale_factor: float = 1.0) -> m3d.Manifold:
     """Build surface-normal-warped 3D text cutter in unscaled Base coordinate frame."""
     max_phys_h = min(CAP_HEIGHT, base.orig_height * scale_factor - 2.0 * EDGE_MARGIN)
     if max_phys_h <= 1.0:
         raise EngraveError("Scaled base is too small for engraving.")
 
     eff_depth, eff_margin = DEPTH / scale_factor, EDGE_MARGIN / scale_factor
-    polys = _text_polygons(text, target_cap_height=max_phys_h / scale_factor)
+    polys = _text_polygons(text, max_phys_h / scale_factor, max_width=MAX_FRONT_ARC_RAD * base.r_outer)
     allp = np.vstack(polys)
+    eff_span_y = float(allp[:, 1].max() - allp[:, 1].min())
     y_shift = (base.z_min + base.z_max) / 2 - (allp[:, 1].min() + allp[:, 1].max()) / 2
     lo, hi = allp[:, 1].min() + y_shift, allp[:, 1].max() + y_shift
     if lo < base.z_min + eff_margin - 1e-4 or hi > base.z_max - eff_margin + 1e-4:
         raise EngraveError("Text is too tall to fit on the side of the base.")
-    if (allp[:, 0].max() - allp[:, 0].min()) / base.r_outer > np.pi * 1.5:
+    if (allp[:, 0].max() - allp[:, 0].min()) / base.r_outer > MAX_FRONT_ARC_RAD + 1e-3:
         raise EngraveError("Text is too wide to fit around the base.")
 
-    solid = (
-        m3d.CrossSection(polys, m3d.FillRule.NonZero)
-        .extrude(eff_depth + OVERSHOOT / scale_factor)
-        .refine_to_length(REFINE_LEN / scale_factor)
-    )
+    refine_len = min(REFINE_LEN / scale_factor, max(0.15, eff_span_y * 0.12))
+    solid = m3d.CrossSection(polys, m3d.FillRule.NonZero).extrude(eff_depth + OVERSHOOT / scale_factor).refine_to_length(refine_len)
     radius_outer = base.r_outer
 
     def wrap(v: np.ndarray) -> np.ndarray:

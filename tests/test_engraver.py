@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import http.client
 import json
+import math
 import struct
 import sys
 import tempfile
@@ -260,6 +261,43 @@ class TestEngraverMultiModelAndLid(unittest.TestCase):
         self.assertAlmostEqual(float(lid_v[:, 0].max() - lid_v[:, 0].min()), 64.612 * sizing["scale"], delta=0.1)
         self.assertAlmostEqual(float(lid_v[:, 2].max() - lid_v[:, 2].min()), 8.78 * sizing["scale"], delta=0.1)
 
+    def test_thirty_char_limit_and_front_arc_autofit(self) -> None:
+        self.assertEqual(engraver.MAX_CHARS, 30)
+        long_text = "Forever In Our Hearts Charlie!"  # exactly 30 chars
+        self.assertEqual(len(long_text), 30)
+        self.assertEqual(engraver.normalise_text(long_text), long_text)
+        with self.assertRaises(engraver.EngraveError):
+            engraver.normalise_text("A" * 31)
+
+        max_arc_rad = math.radians(150.0)
+        max_arc_w = max_arc_rad * self.synth_base.r_outer
+        short_pts = np.vstack(engraver._text_polygons("Milo", target_cap_height=10.0, max_width=max_arc_w))
+        self.assertAlmostEqual(float(short_pts[:, 1].max() - short_pts[:, 1].min()), 10.0, delta=0.15)
+
+        for candidate in (long_text, "W" * 30):
+            pts = np.vstack(engraver._text_polygons(candidate, target_cap_height=10.0, max_width=max_arc_w))
+            span_x = float(pts[:, 0].max() - pts[:, 0].min())
+            self.assertLessEqual(span_x / self.synth_base.r_outer, max_arc_rad + 1e-3)
+
+        with mock.patch.object(engraver, "get_base", return_value=self.synth_base):
+            for w_kg in (1.0, 4.5, 25.0):
+                clean, stl_out, _ = engraver.engrave(
+                    long_text, preview=False, model="scottish_fold", weight_kg=w_kg, export_mode="model_and_lid"
+                )
+                self.assertEqual(clean, long_text)
+                _assert_valid_binary_stl(self, stl_out)
+
+            _, stl_wide, _ = engraver.engrave(
+                "W" * 30, preview=False, model="scottish_fold", weight_kg=1.0, export_mode="model_and_lid"
+            )
+            _assert_valid_binary_stl(self, stl_wide)
+
+            clean_3mf, data_3mf, _ = engraver.engrave_bambu_3mf(
+                long_text, model="scottish_fold", weight_kg=4.5
+            )
+            self.assertEqual(clean_3mf, long_text)
+            self.assertTrue(data_3mf.startswith(b"PK\x03\x04"))
+
 
 class TestEngraverServerAPI(unittest.TestCase):
     @classmethod
@@ -305,6 +343,7 @@ class TestEngraverServerAPI(unittest.TestCase):
             self.assertEqual(code, 200)
             st = json.loads(body)
             self.assertTrue(st["ready"])
+            self.assertEqual(st["maxChars"], 30)
             self.assertTrue(st["hasCat"])
             self.assertTrue(st["hasScottishFold"])
             self.assertTrue(st["hasLid"])
@@ -320,6 +359,14 @@ class TestEngraverServerAPI(unittest.TestCase):
             self.assertEqual(hdrs.get("X-Model"), "scottish_fold")
             self.assertIn("X-Lid-Diam-Mm", hdrs)
             _assert_valid_binary_stl(self, stl_prev)
+
+            code, _, stl_long = self._req(
+                "POST",
+                "/api/preview",
+                {"text": "Forever In Our Hearts Charlie!", "model": "scottish_fold", "weightKg": 2.0},
+            )
+            self.assertEqual(code, 200)
+            _assert_valid_binary_stl(self, stl_long)
 
             for mode in ("model_and_lid", "model_only", "lid_only"):
                 code, hdrs, stl_dl = self._req(
