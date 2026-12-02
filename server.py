@@ -8,6 +8,7 @@ import faulthandler
 import importlib
 import json
 import logging
+import os
 import sys
 import threading
 import traceback
@@ -23,7 +24,16 @@ import licensing
 
 logger = logging.getLogger(__name__)
 
-HOST, PORT = "127.0.0.1", 8000
+def _resolve_listen_port() -> int:
+    raw = str(os.environ.get("PET_URN_PORT", "8000") or "8000").strip()
+    try:
+        port = int(raw)
+        return port if 1 <= port <= 65535 else 8000
+    except ValueError:
+        return 8000
+
+
+HOST, PORT = "127.0.0.1", _resolve_listen_port()
 MAX_BODY_BYTES = 1024 * 1024
 INDEX = Path(__file__).with_name("index.html")
 ENGR_FILE = Path(__file__).with_name("engraver.py")

@@ -106,7 +106,7 @@ class LicenseManager:
         cfg: dict[str, Any] = {"stripe_api_key": "", "currency": "eur", "tiers": DEFAULT_TIERS}
         if self.stripe_config_path.is_file():
             try:
-                loaded = json.loads(self.stripe_config_path.read_text("utf-8"))
+                loaded = json.loads(self.stripe_config_path.read_text("utf-8-sig"))
                 if isinstance(loaded, dict):
                     cfg.update(loaded)
             except (OSError, json.JSONDecodeError):

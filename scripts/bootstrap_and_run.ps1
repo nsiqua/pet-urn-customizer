@@ -1,6 +1,7 @@
 param(
     [switch]$BootstrapOnly,
-    [string]$WorkRoot = ""
+    [string]$WorkRoot = "",
+    [string]$SafeInstallRoot = ""
 )
 
 $ErrorActionPreference = 'Stop'
@@ -8,6 +9,97 @@ $Root = if ($WorkRoot) { $WorkRoot } else { Split-Path -Parent $PSScriptRoot }
 Set-Location $Root
 
 Write-Host "=== Pet Urn Customizer Launcher ===" -ForegroundColor Cyan
+
+function Remove-DirLongPath([string]$TargetPath) {
+    if (-not $TargetPath -or -not (Test-Path -LiteralPath $TargetPath)) { return }
+    $full = [System.IO.Path]::GetFullPath($TargetPath)
+    $prevEAP = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        cmd.exe /d /c "if exist `"\\?\$full`" rmdir /s /q `"\\?\$full`"" 2>$null | Out-Null
+    } finally {
+        $ErrorActionPreference = $prevEAP
+    }
+}
+
+function Unblock-TreeSafe([string]$TargetPath) {
+    try {
+        Get-ChildItem -LiteralPath $TargetPath -Recurse -File -ErrorAction SilentlyContinue |
+            Where-Object { $_.Extension -in '.ps1', '.bat', '.py', '.html', '.json' } |
+            Unblock-File -ErrorAction SilentlyContinue
+    } catch {}
+}
+
+Unblock-TreeSafe $Root
+
+# Clean up any legacy broken in-folder .venv left by earlier versions
+$LegacyLocalVenv = Join-Path $Root ".venv"
+if (Test-Path -LiteralPath $LegacyLocalVenv) {
+    Remove-DirLongPath $LegacyLocalVenv
+}
+
+$BaseLocalDir = if ($SafeInstallRoot) { $SafeInstallRoot } else { Join-Path $env:LOCALAPPDATA "PetUrnCustomizer" }
+New-Item -ItemType Directory -Path $BaseLocalDir -Force | Out-Null
+$SafeAppDir = Join-Path $BaseLocalDir "app"
+
+$normRoot = [System.IO.Path]::GetFullPath($Root).TrimEnd('\')
+$normSafeApp = [System.IO.Path]::GetFullPath($SafeAppDir).TrimEnd('\')
+$isUnsafeOrigin = ($normRoot.Length -gt 115) -or ($normRoot -like "*\AppData\Local\Packages\*") -or ($normRoot -like "*\AppData\Local\Temp\*")
+
+if (-not $WorkRoot -and $isUnsafeOrigin -and ($normRoot -ine $normSafeApp)) {
+    Write-Host "Relocating app out of deep/temporary folder to $SafeAppDir (avoids Windows 260-char path limit)..." -ForegroundColor Yellow
+    New-Item -ItemType Directory -Path $SafeAppDir -Force | Out-Null
+
+    $savedValidStripeJson = $null
+    $dstStripe = Join-Path $SafeAppDir "stripe_config.json"
+    if (Test-Path -LiteralPath $dstStripe) {
+        try {
+            $dstRaw = Get-Content -LiteralPath $dstStripe -Raw -Encoding UTF8
+            $dstCfg = $dstRaw | ConvertFrom-Json
+            if ($dstCfg.stripe_api_key -and $dstCfg.stripe_api_key -match '^rk_(live|test)_') {
+                $savedValidStripeJson = $dstRaw
+            }
+        } catch {}
+    }
+
+    $prevEAP = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        & robocopy $normRoot $normSafeApp /E /XO /XD .venv venv __pycache__ dist .git /XF *.tmp server_error.log server_startup.log /R:1 /W:1 /NFL /NDL /NJH /NJS /NC /NS /NP | Out-Null
+        $rc = $LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $prevEAP
+    }
+    if ($rc -ge 8) {
+        throw "Failed to relocate app files to $SafeAppDir (robocopy exit code $rc)."
+    }
+
+    if ($savedValidStripeJson -and (Test-Path -LiteralPath $dstStripe)) {
+        try {
+            $newCfg = (Get-Content -LiteralPath $dstStripe -Raw -Encoding UTF8) | ConvertFrom-Json
+            if (-not ($newCfg.stripe_api_key -match '^rk_(live|test)_')) {
+                [System.IO.File]::WriteAllText($dstStripe, $savedValidStripeJson, [System.Text.UTF8Encoding]::new($false))
+            }
+        } catch {}
+    }
+
+    Unblock-TreeSafe $SafeAppDir
+    if (-not $BootstrapOnly) {
+        try {
+            $desktop = [Environment]::GetFolderPath("Desktop")
+            if ($desktop -and (Test-Path -LiteralPath $desktop)) {
+                $wsh = New-Object -ComObject WScript.Shell
+                $sc = $wsh.CreateShortcut((Join-Path $desktop "Pet Urn Customizer.lnk"))
+                $sc.TargetPath = Join-Path $SafeAppDir "Launch Pet Urn Customizer.bat"
+                $sc.WorkingDirectory = $SafeAppDir
+                $sc.Description = "Launch Pet Urn Customizer"
+                $sc.Save()
+            }
+        } catch {}
+    }
+    $Root = $SafeAppDir
+    Set-Location $Root
+}
 
 function Resolve-SystemPython {
     $prevEAP = $ErrorActionPreference
@@ -39,41 +131,27 @@ function Resolve-SystemPython {
     return $null
 }
 
-$VenvDir = Join-Path $Root ".venv"
+function Test-VenvHealthy([string]$PyExe) {
+    if (-not (Test-Path -LiteralPath $PyExe)) { return $false }
+    $prevEAP = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        & $PyExe -m pip --version 2>$null | Out-Null
+        return ($LASTEXITCODE -eq 0)
+    } catch {
+        return $false
+    } finally {
+        $ErrorActionPreference = $prevEAP
+    }
+}
+
+$VenvDir = Join-Path $BaseLocalDir "venv"
 $VenvPython = Join-Path $VenvDir "Scripts\python.exe"
 $ReqFile = Join-Path $Root "requirements.txt"
 $ReqStamp = Join-Path $VenvDir ".req_stamp"
 
-function Sync-Dependencies {
-    $needDeps = -not (Test-Path $ReqStamp)
-    if (-not $needDeps -and (Test-Path $ReqFile)) {
-        if ((Get-Item $ReqFile).LastWriteTimeUtc -gt (Get-Item $ReqStamp).LastWriteTimeUtc) {
-            $needDeps = $true
-        }
-    }
-    if (-not $needDeps) { return }
-    Write-Host "Installing / updating Python dependencies..." -ForegroundColor Yellow
-    $prevEAP = $ErrorActionPreference
-    $ErrorActionPreference = 'Continue'
-    try {
-        if ($BootstrapOnly) {
-            & $VenvPython --version | Out-Null
-            $pipCode = $LASTEXITCODE
-        } else {
-            & $VenvPython -m pip install --upgrade pip --quiet
-            & $VenvPython -m pip install -r $ReqFile
-            $pipCode = $LASTEXITCODE
-        }
-    } finally {
-        $ErrorActionPreference = $prevEAP
-    }
-    if ($pipCode -ne 0) {
-        throw "Failed to install Python dependencies from requirements.txt (exit code $pipCode)."
-    }
-    New-Item -ItemType File -Path $ReqStamp -Force | Out-Null
-}
-
-if (-not (Test-Path $VenvPython)) {
+if (-not (Test-VenvHealthy $VenvPython)) {
+    Remove-DirLongPath $VenvDir
     $SysPy = Resolve-SystemPython
     if (-not $SysPy) {
         $winget = Get-Command winget -ErrorAction SilentlyContinue
@@ -93,19 +171,72 @@ if (-not (Test-Path $VenvPython)) {
     if (-not $SysPy) {
         throw "Python 3.10+ is required. Please install Python 3.12 from python.org (check 'Add Python to PATH') and run again."
     }
-    Write-Host "Creating first-run virtual environment (.venv)..." -ForegroundColor Yellow
+    Write-Host "Creating first-run virtual environment in $VenvDir..." -ForegroundColor Yellow
     $prevEAP = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
     try {
         $venvArgs = @($SysPy.PrefixArgs) + @('-m', 'venv', $VenvDir)
         & $SysPy.Exe @venvArgs
         $venvCode = $LASTEXITCODE
+        if ($venvCode -eq 0 -and (Test-Path -LiteralPath $VenvPython) -and -not (Test-VenvHealthy $VenvPython)) {
+            & $VenvPython -m ensurepip --upgrade 2>$null
+        }
     } finally {
         $ErrorActionPreference = $prevEAP
     }
-    if ($venvCode -ne 0 -or -not (Test-Path $VenvPython)) {
-        throw "Failed to create virtual environment at $VenvDir (exit code $venvCode)."
+    if ($venvCode -ne 0 -or -not (Test-VenvHealthy $VenvPython)) {
+        throw "Failed to create healthy virtual environment at $VenvDir (exit code $venvCode)."
     }
+}
+
+function Sync-Dependencies {
+    $reqHash = if (Test-Path -LiteralPath $ReqFile) { (Get-FileHash -LiteralPath $ReqFile -Algorithm SHA256).Hash } else { "NONE" }
+    $rawStamp = if (Test-Path -LiteralPath $ReqStamp) { Get-Content -LiteralPath $ReqStamp -Raw -ErrorAction SilentlyContinue } else { "" }
+    $savedHash = if ($null -ne $rawStamp) { $rawStamp.Trim() } else { "" }
+    if ($savedHash -eq $reqHash) { return }
+
+    Write-Host "Installing / updating Python dependencies (first run takes ~2-3 minutes)..." -ForegroundColor Yellow
+    $prevEAP = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        if ($BootstrapOnly) {
+            & $VenvPython -m pip --version | Out-Null
+            $pipCode = $LASTEXITCODE
+        } else {
+            & $VenvPython -m pip install --upgrade pip --disable-pip-version-check
+            & $VenvPython -m pip install --prefer-binary --disable-pip-version-check -r $ReqFile
+            $pipCode = $LASTEXITCODE
+        }
+    } finally {
+        $ErrorActionPreference = $prevEAP
+    }
+    if ($pipCode -ne 0) {
+        throw "Failed to install Python dependencies from requirements.txt (exit code $pipCode)."
+    }
+    if (-not $BootstrapOnly) {
+        Write-Host "Verifying 3D geometry & font engine (first run builds font cache)..." -ForegroundColor DarkGray
+        $prevEAP2 = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        try {
+            $checkOut = (& $VenvPython -c "import numpy, trimesh, manifold3d, matplotlib.font_manager, fontTools; print('Engine OK')" 2>&1) -join "`n"
+            $engCode = $LASTEXITCODE
+            if ($engCode -ne 0 -and $checkOut -match 'DLL load failed') {
+                $winget = Get-Command winget -ErrorAction SilentlyContinue
+                if ($winget -and $winget.Source) {
+                    Write-Host "Installing Microsoft VC++ Redistributable..." -ForegroundColor Yellow
+                    & $winget.Source install --id Microsoft.VCRedist.2015+.x64 -e --source winget --accept-package-agreements --accept-source-agreements
+                    $checkOut = (& $VenvPython -c "import numpy, trimesh, manifold3d, matplotlib.font_manager, fontTools; print('Engine OK')" 2>&1) -join "`n"
+                    $engCode = $LASTEXITCODE
+                }
+            }
+        } finally {
+            $ErrorActionPreference = $prevEAP2
+        }
+        if ($engCode -ne 0) {
+            throw "3D engine verification failed:`n$checkOut"
+        }
+    }
+    $reqHash | Set-Content -LiteralPath $ReqStamp -Encoding ASCII
 }
 
 if ($BootstrapOnly) {
@@ -114,15 +245,35 @@ if ($BootstrapOnly) {
     exit 0
 }
 
-$Url = "http://127.0.0.1:8000"
+function Test-TcpPortFree([int]$CandidatePort) {
+    $listener = $null
+    try {
+        $listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, $CandidatePort)
+        $listener.Start()
+        return $true
+    } catch {
+        return $false
+    } finally {
+        if ($listener) { $listener.Stop() }
+    }
+}
+
+$Port = 8000
 $AlreadyUp = $false
 try {
-    $resp = Invoke-WebRequest -Uri "$Url/api/status" -UseBasicParsing -TimeoutSec 2
+    $resp = Invoke-WebRequest -Uri "http://127.0.0.1:$Port/api/status" -UseBasicParsing -TimeoutSec 2
     if ($resp.StatusCode -eq 200) {
         $json = $resp.Content | ConvertFrom-Json -ErrorAction SilentlyContinue
-        if ($null -ne $json -and $null -ne $json.ready) { $AlreadyUp = $true }
+        if ($null -ne $json -and $null -ne $json.ready -and $null -ne $json.isMasterHost) { $AlreadyUp = $true }
     }
 } catch {}
+
+if (-not $AlreadyUp -and -not (Test-TcpPortFree $Port)) {
+    foreach ($candPort in @(8010, 8020, 8030, 8040, 8050)) {
+        if (Test-TcpPortFree $candPort) { $Port = $candPort; break }
+    }
+}
+$Url = "http://127.0.0.1:$Port"
 
 if (-not $AlreadyUp) {
     Write-Host "Checking GitHub for app and breed updates..." -ForegroundColor DarkGray
@@ -133,23 +284,37 @@ if (-not $AlreadyUp) {
     } finally {
         $ErrorActionPreference = $prevEAP
     }
-    Sync-Dependencies
 }
+Sync-Dependencies
 
 $ServerProc = $null
 if (-not $AlreadyUp) {
-    Write-Host "Starting Pet Urn Customizer backend..." -ForegroundColor Cyan
-    $ServerProc = Start-Process -FilePath $VenvPython -ArgumentList "`"$(Join-Path $Root 'server.py')`"" -WorkingDirectory $Root -WindowStyle Hidden -PassThru
-    $deadline = (Get-Date).AddSeconds(35)
+    Write-Host "Starting Pet Urn Customizer backend on $Url..." -ForegroundColor Cyan
+    $env:PET_URN_PORT = "$Port"
+    $startupLog = Join-Path $Root "server_startup.log"
+    $errLog = Join-Path $Root "server_error.log"
+    Remove-Item -LiteralPath $startupLog, $errLog -Force -ErrorAction SilentlyContinue
+    $ServerProc = Start-Process -FilePath $VenvPython -ArgumentList "`"$(Join-Path $Root 'server.py')`"" -WorkingDirectory $Root -RedirectStandardError $startupLog -WindowStyle Hidden -PassThru
+
+    $serverReady = $false
+    $deadline = (Get-Date).AddSeconds(90)
     while ((Get-Date) -lt $deadline) {
-        Start-Sleep -Milliseconds 400
+        Start-Sleep -Milliseconds 500
+        if ($ServerProc.HasExited) { break }
         try {
             $r = Invoke-WebRequest -Uri "$Url/api/status" -UseBasicParsing -TimeoutSec 2
-            if ($r.StatusCode -eq 200) { break }
+            if ($r.StatusCode -eq 200) { $serverReady = $true; break }
         } catch {}
-        if ($ServerProc.HasExited) {
-            throw "Server exited unexpectedly. Check server_error.log for details."
+    }
+    if (-not $serverReady) {
+        foreach ($logf in @($errLog, $startupLog)) {
+            if (Test-Path -LiteralPath $logf) {
+                $txt = Get-Content -LiteralPath $logf -Raw -ErrorAction SilentlyContinue
+                if ($txt) { Write-Host $txt -ForegroundColor Red }
+            }
         }
+        if ($ServerProc -and -not $ServerProc.HasExited) { Stop-Process -Id $ServerProc.Id -Force -ErrorAction SilentlyContinue }
+        throw "Backend server failed to respond on $Url within 90 seconds."
     }
 }
 
@@ -165,7 +330,7 @@ foreach ($candidate in @(
 
 if ($BrowserExe) {
     Write-Host "Opening Pet Urn Customizer window..." -ForegroundColor Green
-    $UserProfile = Join-Path $env:LocalAppData "PetUrnCustomizer\WebProfile"
+    $UserProfile = Join-Path $BaseLocalDir "WebProfile"
     $launchStart = Get-Date
     $AppProc = Start-Process -FilePath $BrowserExe -ArgumentList "--app=$Url", "--user-data-dir=`"$UserProfile`"", "--window-size=1320,860", "--no-first-run", "--no-default-browser-check" -PassThru
     $AppProc.WaitForExit()

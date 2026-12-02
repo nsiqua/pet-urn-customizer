@@ -1,4 +1,4 @@
-"""Package the Licensee Edition of Pet Urn Customizer for Windows sharing."""
+"""Package the Licensee Edition of Pet Urn Customizer and tiny launcher hotfix for Windows."""
 from __future__ import annotations
 
 import argparse
@@ -8,6 +8,7 @@ from pathlib import Path
 
 WORKSPACE_DIR = Path(__file__).resolve().parent
 DIST_ZIP = WORKSPACE_DIR / "dist" / "Pet_Urn_Customizer_Licensee_Windows.zip"
+HOTFIX_ZIP = WORKSPACE_DIR / "dist" / "Pet_Urn_Launcher_Hotfix.zip"
 
 CODE_FILES = (
     "server.py",
@@ -33,19 +34,21 @@ FORBIDDEN_NAMES_LOWER = frozenset({
     ".paid_sessions.json",
     ".app_version.json",
     "server_error.log",
+    "server_startup.log",
 })
 
 HOW_TO_RUN_TEXT = """Pet Urn Customizer - Licensee Edition (Windows)
 =================================================
 
-1. Extract this entire ZIP folder to any normal folder on your PC
-   (for example: Desktop\\PetUrnCustomizer or Documents\\PetUrnCustomizer).
+1. Extract this ZIP folder to a short path on your PC
+   (for example: Desktop\\PetUrn or C:\\PetUrn — DO NOT run from inside WhatsApp/Downloads temp folders,
+   though the launcher will automatically relocate to %LocalAppData%\\PetUrnCustomizer if needed).
 
 2. Open stripe_config.json only if your licensor gave you a Stripe key to paste,
    or confirm it is already pre-filled before running.
 
 3. Double-click:  Launch Pet Urn Customizer.bat
-   - On the very first launch, it sets up Python dependencies automatically (~1 minute).
+   - On the very first launch, it sets up Python dependencies (~2-3 minutes).
    - On every launch, it checks GitHub for any app or new breed updates automatically.
    - It opens the Customizer in its own desktop app window.
 
@@ -57,6 +60,20 @@ HOW_TO_RUN_TEXT = """Pet Urn Customizer - Licensee Edition (Windows)
 """
 
 
+def build_hotfix_zip(out_zip: Path = HOTFIX_ZIP) -> Path:
+    """Build a <10 KB ZIP containing updated launcher files to extract into an existing folder."""
+    out_zip.parent.mkdir(parents=True, exist_ok=True)
+    tmp_zip = out_zip.with_suffix(".zip.tmp")
+    with zipfile.ZipFile(tmp_zip, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+        for rel in ("Launch Pet Urn Customizer.bat", "scripts/bootstrap_and_run.ps1"):
+            src = WORKSPACE_DIR / rel
+            if not src.is_file():
+                raise FileNotFoundError(f"Missing required launcher file: {rel}")
+            zf.write(src, arcname=rel)
+    tmp_zip.replace(out_zip)
+    return out_zip
+
+
 def build_package(
     out_zip: Path = DIST_ZIP,
     include_live_stripe_config: bool = False,
@@ -66,7 +83,7 @@ def build_package(
     tmp_zip = out_zip.with_suffix(".zip.tmp")
 
     with zipfile.ZipFile(tmp_zip, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
-        root_folder = "Pet_Urn_Customizer"
+        root_folder = "PetUrn"
         for rel in CODE_FILES:
             src = WORKSPACE_DIR / rel
             if not src.is_file():
@@ -109,11 +126,12 @@ def build_package(
                 raise RuntimeError(f"Aborted packaging: forbidden file found in archive: {arc}")
 
     tmp_zip.replace(out_zip)
+    build_hotfix_zip()
     return out_zip
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Build Licensee Windows ZIP package.")
+    parser = argparse.ArgumentParser(description="Build Licensee Windows ZIP package + launcher hotfix ZIP.")
     parser.add_argument(
         "--include-live-stripe-config",
         action="store_true",
@@ -122,3 +140,5 @@ if __name__ == "__main__":
     args = parser.parse_args()
     dest = build_package(include_live_stripe_config=args.include_live_stripe_config)
     print(f"Built {dest} ({dest.stat().st_size / 1e6:.1f} MB)")
+    if HOTFIX_ZIP.is_file():
+        print(f"Built {HOTFIX_ZIP} ({HOTFIX_ZIP.stat().st_size / 1e3:.1f} KB)")

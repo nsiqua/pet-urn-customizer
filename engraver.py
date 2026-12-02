@@ -90,7 +90,8 @@ def _load_font_resources(preferred: Path) -> tuple[FontProperties, dict[int, int
     """Resolve the font path (with matplotlib fallback) and read its Unicode cmap cleanly."""
     font_path = preferred if preferred.exists() else Path(findfont(FontProperties(family="Arial")))
     props = FontProperties(fname=str(font_path))
-    with TTFont(str(font_path)) as tt:
+    tt_kwargs = {"fontNumber": 0} if font_path.suffix.lower() == ".ttc" else {}
+    with TTFont(str(font_path), **tt_kwargs) as tt:
         cmap = dict(tt["cmap"].getBestCmap() or {})
     return props, cmap
 

@@ -14,6 +14,7 @@ venv/
 .*.tmp
 dist/
 server_error.log
+server_startup.log
 
 # Secrets, local licensing state, and runtime update state (NEVER commit)
 stripe_config.json

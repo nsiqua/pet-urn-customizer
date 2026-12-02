@@ -32,6 +32,7 @@ PROTECTED_LOCAL_FILES_LOWER = frozenset({
     ".paid_sessions.json",
     ".app_version.json",
     "server_error.log",
+    "server_startup.log",
 })
 _WIN_RESERVED_NAMES = frozenset({
     "con", "prn", "aux", "nul",

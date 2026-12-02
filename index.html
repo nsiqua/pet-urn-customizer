@@ -158,6 +158,19 @@ let commissionTiers = [
   { max_kg: null, amount_eur: 6.00, label: "Above 10 kg" },
 ];
 const ML_PER_FL_OZ = 29.5735;
+let paidOrder = null;
+try { paidOrder = JSON.parse(sessionStorage.getItem("paidUrnReceipt") || "null"); } catch {}
+
+function currentOrderKey() {
+  const w = clampWeightKg(weightSlider ? weightSlider.value : 4.5).toFixed(2);
+  const txt = input ? input.value.trim() : "";
+  const m = modelSelect ? modelSelect.value : "cat";
+  return `${m}|${w}|${txt}`;
+}
+
+function hasMatchingPaidOrder() {
+  return Boolean(paidOrder && paidOrder.sessionId && paidOrder.orderKey === currentOrderKey());
+}
 
 function computeCommissionEur(weightKg) {
   const w = Math.round(Number(weightKg) * 100) / 100;
@@ -312,7 +325,9 @@ function updateSliderReadout(syncInput = false) {
     const comm = computeCommissionEur(wKg);
     secondLabel.textContent = "Commission (EUR)";
     secondReadout.textContent = `€${comm.amountEur.toFixed(2)} · ${comm.tierLabel}`;
-    downloadBothBtn.textContent = `Pay €${comm.amountEur.toFixed(2)} & Download 3MF`;
+    downloadBothBtn.textContent = hasMatchingPaidOrder()
+      ? "Download Paid 3MF Again"
+      : `Pay €${comm.amountEur.toFixed(2)} & Download 3MF`;
   }
   const urnDiam = (spec.origDiamMm * scale).toFixed(1);
   const urnH = (spec.origHeightMm * scale).toFixed(1);
@@ -397,7 +412,7 @@ function busy(b) {
   previewBtn.disabled = downloadBothBtn.disabled = modeMasterBtn.disabled = modeLicenseeBtn.disabled = b;
   input.disabled = modelSelect.disabled = weightSlider.disabled = weightInput.disabled = b;
 }
-input.addEventListener("input", () => { $("count").textContent = input.value.length; });
+input.addEventListener("input", () => { $("count").textContent = input.value.length; updateSliderReadout(false); });
 input.addEventListener("keydown", (e) => { if (e.key === "Enter") preview(); });
 weightSlider.addEventListener("input", () => updateSliderReadout(true));
 weightSlider.addEventListener("change", () => { if (input.value.trim()) preview(); });
@@ -493,6 +508,10 @@ async function download3mf(checkoutSessionId = "") {
 async function handleDownloadClick() {
   if (appMode === "master") {
     await download3mf("");
+    return;
+  }
+  if (hasMatchingPaidOrder()) {
+    await download3mf(paidOrder.sessionId);
     return;
   }
   const text = input.value.trim();
@@ -687,8 +706,10 @@ async function handleStripeReturn() {
       busy(false);
       return true;
     }
+    paidOrder = { sessionId: sid, orderKey: currentOrderKey() };
+    try { sessionStorage.setItem("paidUrnReceipt", JSON.stringify(paidOrder)); } catch {}
+    updateSliderReadout(true);
     setStatus(`Payment confirmed (€${Number(info.amountEur || 0).toFixed(2)})! Downloading Bambu .3mf…`, "ok");
-    await preview();
     await download3mf(sid);
   } catch (e) {
     setStatus(e.message, "err");
