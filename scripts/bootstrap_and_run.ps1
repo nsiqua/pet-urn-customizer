@@ -1,36 +1,91 @@
+param(
+    [switch]$BootstrapOnly,
+    [string]$WorkRoot = ""
+)
+
 $ErrorActionPreference = 'Stop'
-$Root = Split-Path -Parent $PSScriptRoot
+$Root = if ($WorkRoot) { $WorkRoot } else { Split-Path -Parent $PSScriptRoot }
 Set-Location $Root
 
 Write-Host "=== Pet Urn Customizer Launcher ===" -ForegroundColor Cyan
 
 function Resolve-SystemPython {
-    foreach ($cmd in @('python', 'python3')) {
-        $found = Get-Command $cmd -ErrorAction SilentlyContinue
-        if ($found) {
-            $ver = & $found.Source -c "import sys; print(sys.version_info >= (3, 10))" 2>$null
-            if ($ver -eq "True") { return @($found.Source) }
+    $prevEAP = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        foreach ($cmd in @('python', 'python3')) {
+            foreach ($cand in @(Get-Command $cmd -CommandType Application -All -ErrorAction SilentlyContinue)) {
+                if (-not $cand.Source -or $cand.Source -like "*\Microsoft\WindowsApps\*") { continue }
+                try {
+                    $ver = (& $cand.Source -c "import sys; print(sys.version_info >= (3, 10))" 2>$null) -join ''
+                    if ($LASTEXITCODE -eq 0 -and $ver.Trim() -eq 'True') {
+                        return [PSCustomObject]@{ Exe = $cand.Source; PrefixArgs = @() }
+                    }
+                } catch {}
+            }
         }
-    }
-    $pyLauncher = Get-Command py -ErrorAction SilentlyContinue
-    if ($pyLauncher) {
-        $ver = & $pyLauncher.Source -3 -c "import sys; print(sys.version_info >= (3, 10))" 2>$null
-        if ($ver -eq "True") { return @($pyLauncher.Source, "-3") }
+        $pyLauncher = Get-Command py -CommandType Application -ErrorAction SilentlyContinue
+        if ($pyLauncher -and $pyLauncher.Source) {
+            try {
+                $ver = (& $pyLauncher.Source -3 -c "import sys; print(sys.version_info >= (3, 10))" 2>$null) -join ''
+                if ($LASTEXITCODE -eq 0 -and $ver.Trim() -eq 'True') {
+                    return [PSCustomObject]@{ Exe = $pyLauncher.Source; PrefixArgs = @('-3') }
+                }
+            } catch {}
+        }
+    } finally {
+        $ErrorActionPreference = $prevEAP
     }
     return $null
 }
 
-$VenvPython = Join-Path $Root ".venv\Scripts\python.exe"
+$VenvDir = Join-Path $Root ".venv"
+$VenvPython = Join-Path $VenvDir "Scripts\python.exe"
 $ReqFile = Join-Path $Root "requirements.txt"
-$ReqStamp = Join-Path $Root ".venv\.req_stamp"
+$ReqStamp = Join-Path $VenvDir ".req_stamp"
+
+function Sync-Dependencies {
+    $needDeps = -not (Test-Path $ReqStamp)
+    if (-not $needDeps -and (Test-Path $ReqFile)) {
+        if ((Get-Item $ReqFile).LastWriteTimeUtc -gt (Get-Item $ReqStamp).LastWriteTimeUtc) {
+            $needDeps = $true
+        }
+    }
+    if (-not $needDeps) { return }
+    Write-Host "Installing / updating Python dependencies..." -ForegroundColor Yellow
+    $prevEAP = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        if ($BootstrapOnly) {
+            & $VenvPython --version | Out-Null
+            $pipCode = $LASTEXITCODE
+        } else {
+            & $VenvPython -m pip install --upgrade pip --quiet
+            & $VenvPython -m pip install -r $ReqFile
+            $pipCode = $LASTEXITCODE
+        }
+    } finally {
+        $ErrorActionPreference = $prevEAP
+    }
+    if ($pipCode -ne 0) {
+        throw "Failed to install Python dependencies from requirements.txt (exit code $pipCode)."
+    }
+    New-Item -ItemType File -Path $ReqStamp -Force | Out-Null
+}
 
 if (-not (Test-Path $VenvPython)) {
     $SysPy = Resolve-SystemPython
     if (-not $SysPy) {
         $winget = Get-Command winget -ErrorAction SilentlyContinue
-        if ($winget) {
+        if ($winget -and $winget.Source) {
             Write-Host "Python 3.10+ not found. Attempting automatic install via winget..." -ForegroundColor Yellow
-            & $winget.Source install --id Python.Python.3.12 -e --source winget --accept-package-agreements --accept-source-agreements
+            $prevEAP = $ErrorActionPreference
+            $ErrorActionPreference = 'Continue'
+            try {
+                & $winget.Source install --id Python.Python.3.12 -e --source winget --accept-package-agreements --accept-source-agreements
+            } finally {
+                $ErrorActionPreference = $prevEAP
+            }
             $env:Path = [System.Environment]::GetEnvironmentVariable("Path", "Machine") + ";" + [System.Environment]::GetEnvironmentVariable("Path", "User")
             $SysPy = Resolve-SystemPython
         }
@@ -39,24 +94,24 @@ if (-not (Test-Path $VenvPython)) {
         throw "Python 3.10+ is required. Please install Python 3.12 from python.org (check 'Add Python to PATH') and run again."
     }
     Write-Host "Creating first-run virtual environment (.venv)..." -ForegroundColor Yellow
-    if ($SysPy.Count -gt 1) {
-        & $SysPy[0] $SysPy[1] -m venv (Join-Path $Root ".venv")
-    } else {
-        & $SysPy[0] -m venv (Join-Path $Root ".venv")
+    $prevEAP = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $venvArgs = @($SysPy.PrefixArgs) + @('-m', 'venv', $VenvDir)
+        & $SysPy.Exe @venvArgs
+        $venvCode = $LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $prevEAP
+    }
+    if ($venvCode -ne 0 -or -not (Test-Path $VenvPython)) {
+        throw "Failed to create virtual environment at $VenvDir (exit code $venvCode)."
     }
 }
 
-$NeedDeps = -not (Test-Path $ReqStamp)
-if (-not $NeedDeps -and (Test-Path $ReqFile)) {
-    if ((Get-Item $ReqFile).LastWriteTimeUtc -gt (Get-Item $ReqStamp).LastWriteTimeUtc) {
-        $NeedDeps = $true
-    }
-}
-if ($NeedDeps) {
-    Write-Host "Installing / updating Python dependencies..." -ForegroundColor Yellow
-    & $VenvPython -m pip install --upgrade pip --quiet
-    & $VenvPython -m pip install -r $ReqFile
-    New-Item -ItemType File -Path $ReqStamp -Force | Out-Null
+if ($BootstrapOnly) {
+    Sync-Dependencies
+    Write-Host "Bootstrap check succeeded." -ForegroundColor Green
+    exit 0
 }
 
 $Url = "http://127.0.0.1:8000"
@@ -71,7 +126,14 @@ try {
 
 if (-not $AlreadyUp) {
     Write-Host "Checking GitHub for app and breed updates..." -ForegroundColor DarkGray
-    & $VenvPython (Join-Path $Root "updater.py")
+    $prevEAP = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        & $VenvPython (Join-Path $Root "updater.py")
+    } finally {
+        $ErrorActionPreference = $prevEAP
+    }
+    Sync-Dependencies
 }
 
 $ServerProc = $null
@@ -104,12 +166,20 @@ foreach ($candidate in @(
 if ($BrowserExe) {
     Write-Host "Opening Pet Urn Customizer window..." -ForegroundColor Green
     $UserProfile = Join-Path $env:LocalAppData "PetUrnCustomizer\WebProfile"
-    $AppProc = Start-Process -FilePath $BrowserExe -ArgumentList "--app=$Url", "--user-data-dir=`"$UserProfile`"", "--window-size=1320,860" -PassThru
+    $launchStart = Get-Date
+    $AppProc = Start-Process -FilePath $BrowserExe -ArgumentList "--app=$Url", "--user-data-dir=`"$UserProfile`"", "--window-size=1320,860", "--no-first-run", "--no-default-browser-check" -PassThru
     $AppProc.WaitForExit()
+    $elapsedSec = ((Get-Date) - $launchStart).TotalSeconds
+    if ($elapsedSec -lt 4.0 -and $ServerProc -and -not $ServerProc.HasExited) {
+        Write-Host "Pet Urn Customizer is open! Keep this console open while using the app, and press Enter when finished to stop the background server." -ForegroundColor Yellow
+        [void][System.Console]::ReadLine()
+    }
 } else {
     Start-Process $Url
-    Write-Host "Opened in default browser. Press Enter here when finished to stop the server." -ForegroundColor Yellow
-    [void][System.Console]::ReadLine()
+    if ($ServerProc -and -not $ServerProc.HasExited) {
+        Write-Host "Opened in default browser. Press Enter here when finished to stop the server." -ForegroundColor Yellow
+        [void][System.Console]::ReadLine()
+    }
 }
 
 if ($ServerProc -and -not $ServerProc.HasExited) {
