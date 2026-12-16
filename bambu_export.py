@@ -178,14 +178,20 @@ def _write_precompressed_zip_entry(
     crc: int,
     uncomp_size: int,
 ) -> None:
-    zi = zipfile.ZipInfo(arcname)._for_archive(zf)
+    now = datetime.datetime.now()
+    zi = zipfile.ZipInfo(
+        filename=arcname,
+        date_time=(max(1980, now.year), now.month, now.day, now.hour, now.minute, now.second),
+    )
     zi.compress_type = zipfile.ZIP_DEFLATED
+    zi.external_attr = 0o600 << 16
     zi.CRC = crc & 0xFFFFFFFF
     zi.file_size = int(uncomp_size)
     zi.compress_size = len(comp_data)
-    zi.flag_bits &= ~0x08
+    zi.flag_bits = 0x00
     assert zf.fp is not None
     zi.header_offset = zf.fp.tell()
+    zf._didModify = True
     use_zip64 = zi.file_size > zipfile.ZIP64_LIMIT or zi.compress_size > zipfile.ZIP64_LIMIT
     zf.fp.write(zi.FileHeader(zip64=use_zip64))
     zf.fp.write(comp_data)
