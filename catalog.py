@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
-from typing import TypedDict
+from typing import Any, TypedDict
 
 import numpy as np
 
@@ -319,6 +319,75 @@ def sync_discovered_specs(
     return tuple(k for k, sp in specs_dict.items() if sp["is_breed"])
 
 
+def delete_model_files(base_obj: Any, model_id: str) -> dict[str, Any]:
+    """Permanently delete a breed's `<Breed>_Complete_Blank.stl` (and dedicated `<Breed>_Lid.stl`) from disk."""
+    if not isinstance(model_id, str) or not model_id.strip():
+        raise ValueError("Model ID is required.")
+    clean_id = model_id.strip()
+    if clean_id == "base":
+        raise ValueError("Cannot remove the built-in base model.")
+
+    with base_obj._model_lock:
+        base_obj._ensure_hotload_attrs()
+        base_obj._refresh_catalog_unlocked()
+
+        blank_path = base_obj._model_paths.get(clean_id)
+        spec = base_obj._specs.get(clean_id)
+        if blank_path is None or spec is None or not spec.get("is_breed"):
+            raise FileNotFoundError(f"Model '{clean_id}' not found.")
+
+        scan_dir = base_obj._scan_dir.resolve()
+        base_stl = base_obj._base_path.resolve()
+        default_lid = base_obj._default_lid_path.resolve()
+        resolved_blank = blank_path.resolve()
+        if (
+            resolved_blank.parent != scan_dir
+            or resolved_blank == base_stl
+            or not resolved_blank.name.lower().endswith("_complete_blank.stl")
+            or not resolved_blank.is_file()
+        ):
+            raise ValueError("Refusing to delete file outside model directory.")
+
+        lid_path = (base_obj._configured_lid_paths or {}).get(clean_id, spec["lid_path"])
+        resolved_lid = lid_path.resolve()
+        kept_shared_default_lid = resolved_lid == default_lid
+        delete_lid = (
+            not kept_shared_default_lid
+            and resolved_lid.parent == scan_dir
+            and resolved_lid != base_stl
+            and resolved_lid.name.lower().endswith("_lid.stl")
+            and resolved_lid.is_file()
+        )
+
+        deleted_files: list[str] = []
+        resolved_blank.unlink()
+        deleted_files.append(resolved_blank.name)
+        if delete_lid:
+            resolved_lid.unlink()
+            deleted_files.append(resolved_lid.name)
+
+        for cache in (
+            base_obj._model_paths,
+            base_obj._breed_meta,
+            base_obj.cat_models,
+            base_obj._breed_lru,
+            base_obj._blank_stats,
+            base_obj.lids,
+            base_obj._lid_stats,
+        ):
+            cache.pop(clean_id, None)
+        if not getattr(base_obj, "_auto_discover", True):
+            base_obj._configured_model_paths.pop(clean_id, None)
+
+        base_obj._refresh_catalog_unlocked()
+        return {
+            "removedModel": clean_id,
+            "removedLabel": spec["label"],
+            "deletedFiles": deleted_files,
+            "keptSharedDefaultLid": kept_shared_default_lid,
+        }
+
+
 __all__ = [
     "BREED_TYPICAL_WEIGHTS_KG",
     "CatalogItem",
@@ -331,6 +400,7 @@ __all__ = [
     "SizingInfo",
     "breed_slug_from_stem",
     "build_builtin_specs",
+    "delete_model_files",
     "format_breed_label",
     "lookup_typical_weight_kg",
     "sync_discovered_specs",

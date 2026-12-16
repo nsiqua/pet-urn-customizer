@@ -19,6 +19,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import engraver
+import licensing
 import server
 import stl_io
 
@@ -494,9 +495,11 @@ class TestEngraverServerAPI(unittest.TestCase):
     def test_hot_discovery_overwrite_and_removal_without_restart(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
-            base_rec = TestEngraverMultiModelAndLid.base_rec
-            base_placed = TestEngraverMultiModelAndLid.base_placed
-            lid_rec = TestEngraverMultiModelAndLid.lid_rec
+            base_rec = _build_synthetic_base_records()
+            lid_rec = _build_synthetic_lid_records()
+            base_placed = stl_io.transform_base_records_to_cat_space(
+                base_rec, z_shift=5.80, xy_shift=(128.0, 128.0), scale_factor=1.0
+            )
 
             base_stl = root / "Base with Screw2.stl"
             _write_binary_stl(base_stl, base_rec, "Synthetic Base")
@@ -637,7 +640,115 @@ class TestEngraverServerAPI(unittest.TestCase):
         self.assertAlmostEqual(engraver.sizing_for_weight(75.0, 455.7)["capacityMl"], 3300.0)
         self.assertAlmostEqual(engraver.lookup_typical_weight_kg("rottweiler"), 48.0)
         self.assertAlmostEqual(engraver.lookup_typical_weight_kg("poodle"), 23.0)
-        self.assertIn('id="weightInput"', (engraver.WORKSPACE_DIR / "index.html").read_text(encoding="utf-8"))
+        html_text = (engraver.WORKSPACE_DIR / "index.html").read_text(encoding="utf-8")
+        self.assertIn('id="weightInput"', html_text)
+        self.assertIn('id="modelDropdownBtn"', html_text)
+        self.assertIn('id="modelContextMenu"', html_text)
+        self.assertIn('id="confirmDeleteModal"', html_text)
+
+    def test_delete_model_api_master_only_and_security_guards(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            base_rec = _build_synthetic_base_records()
+            lid_rec = _build_synthetic_lid_records()
+            base_placed = stl_io.transform_base_records_to_cat_space(
+                base_rec, z_shift=5.80, xy_shift=(128.0, 128.0), scale_factor=1.0
+            )
+
+            base_stl = root / "Base with Screw2.stl"
+            _write_binary_stl(base_stl, base_rec, "Synthetic Base")
+            sf_lid = root / "Scottish_Fold_Lid.stl"
+            _write_binary_stl(sf_lid, lid_rec, "LIDv1|scale=1.0000|clr=0.00|breed=Scottish_Fold")
+            sf_body = _build_synthetic_cat_body_records(face_deg=-40.9)
+            sf_stl = root / "Scottish_Fold_Complete_Blank.stl"
+            _write_binary_stl(
+                sf_stl,
+                np.concatenate([sf_body, base_placed]),
+                f"BLANKv1|cap_ml=507.7|face_deg=-40.9|body_tris={len(sf_body)}|base_tris={len(base_placed)}",
+            )
+            dach_body = _build_synthetic_cat_body_records(face_deg=-58.2)
+            dach_stl = root / "Dachshund_Complete_Blank.stl"
+            dach_lid = root / "Dachshund_Lid.stl"
+            _write_binary_stl(
+                dach_stl,
+                np.concatenate([dach_body, base_placed]),
+                f"BLANKv1|cap_ml=152.4|face_deg=-58.2|body_tris={len(dach_body)}|base_tris={len(base_placed)}",
+            )
+            _write_binary_stl(dach_lid, _build_synthetic_lid_records(radius=33.0, height=8.78, segments=28), "LIDv1")
+
+            live_base = engraver.Base(
+                base_stl, root / "Domestic_Shorthair_Complete_Blank.stl", sf_stl, sf_lid,
+                max_cached_breeds=1, auto_discover=True,
+            )
+            master_key = root / "master.key"
+            master_key.write_text("test-master-secret", encoding="utf-8")
+            lic_master = licensing.LicenseManager(workspace_dir=root, master_key_path=master_key)
+            lic_licensee_host = licensing.LicenseManager(workspace_dir=root, master_key_path=root / "missing.key")
+
+            with mock.patch.object(engraver, "_base", live_base), mock.patch.object(
+                engraver, "get_base", return_value=live_base
+            ), mock.patch.object(server, "_current_engraver", return_value=engraver):
+                # 1. Non-master host is blocked (403)
+                with mock.patch.object(server, "_license_mgr", lic_licensee_host):
+                    code, _, _ = self._req("POST", "/api/models/delete", {"model": "dachshund"})
+                    self.assertEqual(code, 403)
+                    self.assertTrue(dach_stl.exists())
+                    self.assertTrue(dach_lid.exists())
+
+                # 2. Master host in licensee mode is blocked (403)
+                lic_master.set_mode("licensee")
+                with mock.patch.object(server, "_license_mgr", lic_master):
+                    code, _, _ = self._req("POST", "/api/models/delete", {"model": "dachshund"})
+                    self.assertEqual(code, 403)
+                    self.assertTrue(dach_stl.exists())
+
+                    # Switch to master mode for remaining checks
+                    lic_master.set_mode("master")
+
+                    # 3. Cross-origin CSRF blocked (403)
+                    conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=15)
+                    conn.request(
+                        "POST",
+                        "/api/models/delete",
+                        body=json.dumps({"model": "dachshund"}).encode("utf-8"),
+                        headers={"Content-Type": "application/json", "Origin": "https://evil.example"},
+                    )
+                    csrf_resp = conn.getresponse()
+                    csrf_resp.read()
+                    conn.close()
+                    self.assertEqual(csrf_resp.status, 403)
+                    self.assertTrue(dach_stl.exists())
+
+                    # 4. Built-in "base" cannot be removed (400)
+                    code, _, _ = self._req("POST", "/api/models/delete", {"model": "base"})
+                    self.assertEqual(code, 400)
+                    self.assertTrue(base_stl.exists())
+
+                    # 5. Path traversal / unknown model ID rejected (404)
+                    code, _, _ = self._req("POST", "/api/models/delete", {"model": "../../Base with Screw2"})
+                    self.assertEqual(code, 404)
+                    self.assertTrue(base_stl.exists())
+
+                    # 6. Deleting Dachshund in Master mode removes both Blank and dedicated Lid permanently
+                    code, hdrs, body = self._req("POST", "/api/models/delete", {"model": "dachshund"})
+                    self.assertEqual(code, 200)
+                    self.assertEqual(hdrs.get("Cache-Control"), "no-store")
+                    res = json.loads(body)
+                    self.assertEqual(res["removedModel"], "dachshund")
+                    self.assertFalse(res["keptSharedDefaultLid"])
+                    self.assertFalse(dach_stl.exists())
+                    self.assertFalse(dach_lid.exists())
+                    self.assertNotIn("dachshund", {m["id"] for m in res["models"]})
+
+                    # 7. Deleting Scottish Fold removes Blank but preserves shared default lid (Scottish_Fold_Lid.stl)
+                    code, _, body2 = self._req("POST", "/api/models/delete", {"model": "scottish_fold"})
+                    self.assertEqual(code, 200)
+                    res2 = json.loads(body2)
+                    self.assertEqual(res2["removedModel"], "scottish_fold")
+                    self.assertTrue(res2["keptSharedDefaultLid"])
+                    self.assertFalse(sf_stl.exists())
+                    self.assertTrue(sf_lid.exists())
+                    self.assertEqual([m["id"] for m in res2["models"]], ["base"])
 
 
 if __name__ == "__main__":
