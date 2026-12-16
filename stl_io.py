@@ -298,19 +298,172 @@ def build_fallback_lid_records(diam_mm: float = 64.612, height_mm: float = 8.78)
     return manifold_to_records(disc)
 
 
-def cluster_ear_tips(top: np.ndarray) -> np.ndarray | None:
-    """Locate the two highest XY cluster extrema (ear tips) from top vertices."""
-    span_xy = top[:, :2].max(axis=0) - top[:, :2].min(axis=0)
-    axis = 0 if span_xy[0] >= span_xy[1] else 1
-    c = np.array([top[top[:, axis].argmin(), :2], top[top[:, axis].argmax(), :2]])
-    lab = np.zeros(len(top), dtype=np.int64)
-    for _ in range(30):
-        lab = np.argmin(((top[:, None, :2] - c[None]) ** 2).sum(-1), axis=1)
-        if np.any(lab == 0) and np.any(lab == 1):
-            c = np.array([top[lab == k, :2].mean(0) for k in range(2)])
-    if not (np.any(lab == 0) and np.any(lab == 1)):
+_SYMMETRY_TRI_KERNEL = np.array([1.0, 2.0, 3.0, 4.0, 3.0, 2.0, 1.0], dtype=np.float64) / 16.0
+
+
+def _sample_symmetry_points(body_records: np.ndarray) -> np.ndarray:
+    n_tris = len(body_records)
+    if n_tris <= 50_000:
+        pts = body_records["v"].reshape(-1, 3).astype(np.float64).copy()
+    else:
+        step = max(1, n_tris // 150_000)
+        pts = body_records["v"][::step, 0, :].astype(np.float64).copy()
+    finite_mask = np.isfinite(pts).all(axis=1)
+    return pts if bool(finite_mask.all()) else pts[finite_mask]
+
+
+def _polar_slice_envelopes(
+    pts: np.ndarray,
+    z_min_slice: float,
+    z_max_slice: float,
+    height: float,
+    px: float,
+    py: float,
+) -> tuple[np.ndarray, np.ndarray] | None:
+    z_edges = np.linspace(z_min_slice, z_max_slice + 1e-6, 17)
+    s_idx = np.clip(np.searchsorted(z_edges, pts[:, 2], side="right") - 1, 0, 15)
+    rows: list[np.ndarray] = []
+    weights: list[float] = []
+    for s in range(16):
+        mask = s_idx == s
+        if int(mask.sum()) < 8:
+            continue
+        sp = pts[mask, :2]
+        dx, dy = sp[:, 0] - px, sp[:, 1] - py
+        rr = np.hypot(dx, dy)
+        ab = np.floor(np.degrees(np.arctan2(dy, dx))).astype(np.int64) % 360
+        row_raw = np.zeros(360, dtype=np.float64)
+        np.maximum.at(row_raw, ab, rr)
+        if int((row_raw > 0.0).sum()) < 6:
+            continue
+        pad = np.r_[row_raw[-6:], row_raw, row_raw[:6]]
+        dil = np.maximum.reduce([pad[6 + d : 366 + d] for d in range(-2, 3)])
+        pad2 = np.r_[dil[-3:], dil, dil[:3]]
+        sm = np.convolve(pad2, _SYMMETRY_TRI_KERNEL, mode="valid")
+        aniso = float(np.percentile(sm, 95) - np.percentile(sm, 15))
+        if aniso > 1e-3 * height:
+            rows.append(sm)
+            weights.append(aniso)
+    if not rows:
         return None
-    return np.array([top[lab == k][top[lab == k][:, 2].argmax()] for k in range(2)])
+    g = np.asarray(rows, dtype=np.float64)
+    w = np.asarray(weights, dtype=np.float64)[:, None]
+    w /= w.sum()
+    return g, w
+
+
+def _best_reflection_azimuth_deg(g: np.ndarray, w: np.ndarray, height: float) -> float:
+    idx_arange = np.arange(360, dtype=np.int64)
+    clip_val = 0.15 * height
+    losses = np.empty(360, dtype=np.float64)
+    for k in range(360):
+        refl_idx = (k - 1 - idx_arange) % 360
+        diff = np.minimum(np.abs(g - g[:, refl_idx]), clip_val)
+        losses[k] = float((diff * w).mean(axis=1).sum())
+    losses_sm = 0.25 * np.roll(losses, 1) + 0.50 * losses + 0.25 * np.roll(losses, -1)
+    return 0.5 * int(np.argmin(losses_sm))
+
+
+def _front_ray_text_deg(
+    pts_all: np.ndarray,
+    z_min: float,
+    height: float,
+    nv: np.ndarray,
+    uv: np.ndarray,
+    px: float,
+    py: float,
+    r_outer: float,
+    face_deg: float,
+) -> float:
+    torso_mid_f = float(np.median(pts_all[:, :2] @ nv))
+    z_all = pts_all[:, 2]
+    front_pts = pts_all[(z_all >= z_min + 0.04 * height) & (z_all <= z_min + 0.90 * height)]
+    front_pts = front_pts[(front_pts[:, :2] @ nv) >= torso_mid_f]
+    if len(front_pts) >= 24:
+        fz_edges = np.linspace(float(front_pts[:, 2].min()), float(front_pts[:, 2].max()) + 1e-6, 13)
+        f_idx = np.clip(np.searchsorted(fz_edges, front_pts[:, 2], side="right") - 1, 0, 11)
+        fl = front_pts[:, :2] @ uv
+        d_slices = [
+            0.5 * float(fl[f_idx == s].min() + fl[f_idx == s].max())
+            for s in range(12)
+            if int((f_idx == s).sum()) >= 6
+        ]
+        d_mm = float(np.median(d_slices)) if d_slices else float(px * uv[0] + py * uv[1])
+    else:
+        d_mm = float(px * uv[0] + py * uv[1])
+
+    if abs(d_mm) < r_outer * 0.95:
+        t_hit = math.sqrt(max(0.0, r_outer * r_outer - d_mm * d_mm))
+        hit = d_mm * uv + t_hit * nv
+        return math.degrees(math.atan2(hit[1], hit[0]))
+    return face_deg
+
+
+def solve_pet_bilateral_symmetry(
+    body_records: np.ndarray,
+    r_outer: float | None = None,
+    center_xy: tuple[float, float] | None = (128.0, 128.0),
+    fallback_face_deg: float = 0.0,
+) -> tuple[float, float, float]:
+    """Return `(z_max, face_deg, text_deg)` from 3D bilateral reflection symmetry + snout disambiguation."""
+    if len(body_records) < 10:
+        return 0.0, float(fallback_face_deg), float(fallback_face_deg)
+    pts_all = _sample_symmetry_points(body_records)
+    if len(pts_all) < 10:
+        return 0.0, float(fallback_face_deg), float(fallback_face_deg)
+    z_all = pts_all[:, 2]
+    z_min, z_max = float(z_all.min()), float(z_all.max())
+    height = z_max - z_min
+    if height <= 1e-4:
+        return z_max, float(fallback_face_deg), float(fallback_face_deg)
+
+    if center_xy is None:
+        low = pts_all[z_all <= z_min + 0.45 * height, :2]
+        ref_xy = low if len(low) >= 12 else pts_all[:, :2]
+        cx = 0.5 * float(ref_xy[:, 0].min() + ref_xy[:, 0].max())
+        cy = 0.5 * float(ref_xy[:, 1].min() + ref_xy[:, 1].max())
+    else:
+        cx, cy = float(center_xy[0]), float(center_xy[1])
+    pts_all[:, 0] -= cx
+    pts_all[:, 1] -= cy
+
+    up = pts_all[(z_all >= z_min + 0.48 * height) & (z_all <= z_min + 0.99 * height)]
+    if len(up) < 36:
+        up = pts_all
+
+    z_up_min, z_up_max = float(up[:, 2].min()), float(up[:, 2].max())
+    z_edges = np.linspace(z_up_min, z_up_max + 1e-6, 17)
+    s_idx = np.clip(np.searchsorted(z_edges, up[:, 2], side="right") - 1, 0, 15)
+    piv_xs, piv_ys = [], []
+    for s in range(16):
+        mask = s_idx == s
+        if int(mask.sum()) >= 8:
+            piv_xs.append(0.5 * float(up[mask, 0].min() + up[mask, 0].max()))
+            piv_ys.append(0.5 * float(up[mask, 1].min() + up[mask, 1].max()))
+    px = float(np.median(piv_xs)) if piv_xs else 0.0
+    py = float(np.median(piv_ys)) if piv_ys else 0.0
+
+    env = _polar_slice_envelopes(up, z_up_min, z_up_max, height, px, py)
+    if env is None:
+        return z_max, float(fallback_face_deg), float(fallback_face_deg)
+    best_phi_deg = _best_reflection_azimuth_deg(env[0], env[1], height)
+
+    rad = math.radians(best_phi_deg)
+    nv = np.array([math.cos(rad), math.sin(rad)])
+    uv = np.array([-math.sin(rad), math.cos(rad)])
+
+    head_band = pts_all[(z_all >= z_min + 0.52 * height) & (z_all <= z_min + 0.90 * height), :2]
+    if len(head_band) < 8:
+        head_band = up[:, :2]
+    proj = head_band @ nv
+    if float(np.percentile(proj, 99.5)) < float(np.percentile(-proj, 99.5)):
+        nv, uv = -nv, -uv
+
+    face_deg = math.degrees(math.atan2(nv[1], nv[0]))
+    if r_outer is None or r_outer <= 0.0:
+        return z_max, face_deg, face_deg
+    text_deg = _front_ray_text_deg(pts_all, z_min, height, nv, uv, px, py, r_outer, face_deg)
+    return z_max, face_deg, text_deg
 
 
 def detect_pet_symmetry(
@@ -319,42 +472,14 @@ def detect_pet_symmetry(
     header_face_deg: float | None = None,
 ) -> tuple[float, float, float, float]:
     """Compute height and facial symmetry ray so text centers directly under the pet's face."""
-    v0 = body_records["v"][:, 0, :].astype(np.float64)
-    v0[:, 0] -= 128.0
-    v0[:, 1] -= 128.0
-    z = v0[:, 2]
-    orig_height = float(z.max())
-    top = v0[z > orig_height - 12.0]
-    tips = cluster_ear_tips(top) if len(top) >= 4 else None
-    if tips is None:
-        deg = float(header_face_deg or 0.0)
-        rad = float(np.radians(deg))
-        return orig_height, deg, rad, rad
-
-    mid = tips.mean(0)
-    ear_vec = tips[1, :2] - tips[0, :2]
-    ear_norm = float(np.linalg.norm(ear_vec))
-    if ear_norm < 1e-4:
-        deg = float(header_face_deg or 0.0)
-        rad = float(np.radians(deg))
-        return orig_height, deg, rad, rad
-
-    n = np.array([-ear_vec[1] / ear_norm, ear_vec[0] / ear_norm])
-    forehead = v0[(z > orig_height * 0.68) & (z < orig_height * 0.88), :2]
-    if len(forehead) > 0 and (forehead @ n).max() < (forehead @ (-n)).max():
-        n = -n
-
-    b_coef = float(mid[:2] @ n)
-    c_coef = float(mid[:2] @ mid[:2] - r_outer ** 2)
-    hit = mid[:2] + (-b_coef + np.sqrt(max(0.0, b_coef * b_coef - c_coef))) * n
-    face_deg = float(np.degrees(np.arctan2(n[1], n[0])))
-    if header_face_deg is not None:
-        ang_diff = abs(((face_deg - float(header_face_deg) + 180.0) % 360.0) - 180.0)
-        if ang_diff > 30.0:
-            deg = float(header_face_deg)
-            rad = float(np.radians(deg))
-            return orig_height, deg, rad, rad
-    text_rad = float(np.arctan2(hit[1], hit[0]))
+    fallback = float(header_face_deg or 0.0)
+    orig_height, face_deg, text_deg = solve_pet_bilateral_symmetry(
+        body_records,
+        r_outer=r_outer,
+        center_xy=(128.0, 128.0),
+        fallback_face_deg=fallback,
+    )
+    text_rad = float(np.radians(text_deg))
     return orig_height, face_deg, text_rad, text_rad
 
 

@@ -69,6 +69,25 @@ def _build_synthetic_cat_body_records(face_deg: float = -48.9) -> np.ndarray:
     return stl_io.manifold_to_records(cat)
 
 
+def _build_synthetic_poodle_body_records(face_deg: float = -47.5) -> np.ndarray:
+    """Create a poodle-style sculpture with puffy topknot, hanging side ears, snout, paws & curled tail."""
+    torso = m3d.Manifold.cylinder(height=80.0, radius_low=34.0, radius_high=24.0, circular_segments=32)
+    head = m3d.Manifold.sphere(20.0, circular_segments=24).translate([8.0, 0.0, 98.0])
+    snout = m3d.Manifold.sphere(10.0, circular_segments=20).translate([26.0, 0.0, 96.0])
+    flop_l = m3d.Manifold.sphere(11.0, circular_segments=18).scale([0.8, 0.6, 1.8]).translate([4.0, -21.0, 86.0])
+    flop_r = m3d.Manifold.sphere(11.0, circular_segments=18).scale([0.8, 0.6, 1.8]).translate([4.0, +21.0, 86.0])
+    topknot = m3d.Manifold.sphere(17.0, circular_segments=24).scale([1.0, 1.0, 0.75]).translate([6.0, 0.0, 118.0])
+    curl_a = m3d.Manifold.sphere(6.5, circular_segments=16).translate([11.0, +3.0, 127.0])
+    curl_b = m3d.Manifold.sphere(6.5, circular_segments=16).translate([1.0, -4.0, 126.5])
+    paw_l = m3d.Manifold.sphere(9.0, circular_segments=16).translate([30.0, -14.0, 6.0])
+    paw_r = m3d.Manifold.sphere(9.0, circular_segments=16).translate([30.0, +14.0, 6.0])
+    tail_asym = m3d.Manifold.sphere(11.0, circular_segments=16).translate([-28.0, +18.0, 18.0])
+    poodle = (
+        torso + head + snout + flop_l + flop_r + topknot + curl_a + curl_b + paw_l + paw_r + tail_asym
+    ).rotate([0.0, 0.0, face_deg]).translate([128.0, 128.0, 10.1])
+    return stl_io.manifold_to_records(poodle)
+
+
 class TestEngraverMultiModelAndLid(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
@@ -328,6 +347,39 @@ class TestEngraverMultiModelAndLid(unittest.TestCase):
             self.assertEqual(clean_big, "Stanley")
             self.assertGreater(sz_big["scale"], 2.2)
             self.assertTrue(data_big.startswith(b"PK\x03\x04"))
+
+    def test_topknot_floppy_ear_sculpture_aligns_text_under_snout_even_with_skewed_header(self) -> None:
+        for target_deg in (-47.5, 28.0):
+            poodle_rec = _build_synthetic_poodle_body_records(face_deg=target_deg)
+            _, face_deg, text_rad, front_angle = stl_io.detect_pet_symmetry(
+                poodle_rec, r_outer=49.68, header_face_deg=15.9
+            )
+            self.assertAlmostEqual(face_deg, target_deg, delta=3.0)
+            self.assertAlmostEqual(math.degrees(text_rad), target_deg, delta=3.0)
+            self.assertAlmostEqual(math.degrees(front_angle), target_deg, delta=3.0)
+
+        synth = self.synth_base
+        poodle_rec = _build_synthetic_poodle_body_records(face_deg=-47.5)
+        synth.cat_models["__temp_poodle"] = {
+            "id": "__temp_poodle",
+            "body_records": poodle_rec,
+            "disc_records": np.zeros(0, dtype=stl_io.STL_DTYPE),
+            "preview_records": poodle_rec[:10],
+            "orig_capacity_ml": 221.4,
+            "orig_diam_mm": 100.0,
+            "orig_height_mm": 145.77,
+            "face_azimuth_deg": 15.9,
+            "text_azimuth_rad": math.radians(15.9),
+            "front_angle": math.radians(15.9),
+        }
+        try:
+            server._backfill_base(synth, engraver)
+            refreshed = synth.cat_models["__temp_poodle"]
+            self.assertAlmostEqual(refreshed["face_azimuth_deg"], -47.5, delta=3.0)
+            self.assertAlmostEqual(math.degrees(refreshed["text_azimuth_rad"]), -47.5, delta=3.0)
+            self.assertAlmostEqual(math.degrees(refreshed["front_angle"]), -47.5, delta=3.0)
+        finally:
+            synth.cat_models.pop("__temp_poodle", None)
 
 
 class TestEngraverServerAPI(unittest.TestCase):

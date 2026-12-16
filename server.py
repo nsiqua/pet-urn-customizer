@@ -79,6 +79,14 @@ def _backfill_base(cached_base: Any, eng: types.ModuleType) -> Any:
     if not hasattr(cached_base, "lids"):
         cached_base._init_lids(eng.LID_STL)
     cached_base.refresh_catalog()
+    with cached_base._model_lock:
+        for cm in list(getattr(cached_base, "cat_models", {}).values()):
+            _, f_deg, t_rad, f_ang = cached_base._detect_cat_symmetry(
+                cm["body_records"], cm.get("face_azimuth_deg")
+            )
+            cm["face_azimuth_deg"] = f_deg
+            cm["text_azimuth_rad"] = t_rad
+            cm["front_angle"] = f_ang
     return cached_base
 
 
