@@ -60,6 +60,30 @@ def _is_valid_stripe_key(key: str) -> bool:
     return any(k.startswith(pfx) for pfx in _VALID_KEY_PREFIXES) and "PASTE_YOUR_" not in k and len(k) > 16
 
 
+def _entry_timestamp(rec: dict[str, Any]) -> int:
+    for field in ("paidAt", "verifiedAt", "createdAt"):
+        val = rec.get(field)
+        if val is not None:
+            try:
+                return int(val)
+            except (TypeError, ValueError):
+                continue
+    return 0
+
+
+def _parse_paid_at(data: dict[str, Any], now_ts: int) -> int:
+    raw = data.get("created")
+    if raw is None:
+        return now_ts
+    try:
+        ts = int(raw)
+    except (TypeError, ValueError) as exc:
+        raise LicenseError("Invalid Stripe session timestamp.") from exc
+    if ts <= 0:
+        raise LicenseError("Invalid Stripe session timestamp.")
+    return ts
+
+
 class LicenseManager:
     """Manages Master/Licensee mode locking, Stripe Checkout creation, and local payment verification."""
 
@@ -142,6 +166,7 @@ class LicenseManager:
             "stripeTestMode": key.startswith("rk_test_"),
             "currency": "eur",
             "commissionTiers": tiers,
+            "activePaidOrders": self.active_paid_orders(),
         }
 
     def _load_paid_cache(self) -> dict[str, dict[str, Any]]:
@@ -152,6 +177,16 @@ class LicenseManager:
             return data if isinstance(data, dict) else {}
         except (OSError, json.JSONDecodeError):
             return {}
+
+    @staticmethod
+    def _prune_expired_cache(cache: dict[str, dict[str, Any]], now_ts: int) -> bool:
+        expired = [
+            sid for sid, rec in cache.items()
+            if not isinstance(rec, dict) or _entry_timestamp(rec) <= 0 or (now_ts - _entry_timestamp(rec)) > _RECEIPT_TTL_SECONDS
+        ]
+        for sid in expired:
+            del cache[sid]
+        return bool(expired)
 
     def _save_paid_cache(self, cache: dict[str, dict[str, Any]]) -> None:
         tmp = self.paid_sessions_path.with_suffix(".json.tmp")
@@ -218,6 +253,7 @@ class LicenseManager:
         if not session_id or not checkout_url:
             raise LicenseError("Stripe did not return a valid Checkout Session URL.")
 
+        now_ts = int(time.time())
         with self._lock:
             while len(self._pending_orders) >= _MAX_PENDING_ORDERS:
                 self._pending_orders.pop(next(iter(self._pending_orders)))
@@ -228,6 +264,21 @@ class LicenseManager:
                 "orderHash": order_hash,
                 **comm,
             }
+            cache = self._load_paid_cache()
+            self._prune_expired_cache(cache, now_ts)
+            cache[session_id] = {
+                "status": "pending",
+                "sessionId": session_id,
+                "orderHash": order_hash,
+                "model": model,
+                "weightKg": round(float(weight_kg), 2),
+                "text": clean_text,
+                "amountCents": int(comm["amountCents"]),
+                "amountEur": float(comm["amountEur"]),
+                "currency": "eur",
+                "createdAt": now_ts,
+            }
+            self._save_paid_cache(cache)
         return {
             "sessionId": session_id,
             "checkoutUrl": checkout_url,
@@ -253,16 +304,120 @@ class LicenseManager:
             amt_cents = int(data.get("amount_total") or 0)
         except (TypeError, ValueError) as exc:
             raise LicenseError("Invalid Stripe Checkout session numeric fields.") from exc
+        now_ts = int(time.time())
+        paid_at = _parse_paid_at(data, now_ts)
+        expires_at_ms = (paid_at + _RECEIPT_TTL_SECONDS) * 1000
+        expired = bool(paid and (now_ts - paid_at) > _RECEIPT_TTL_SECONDS)
+        if expired:
+            paid = False
+        currency = str(data.get("currency") or "eur").lower()
+        if paid and model and text and currency == "eur":
+            expected_hash = compute_order_hash(model, weight_kg, text)
+            meta_hash = str(meta.get("order_hash") or "")
+            comm_cents = int(self.commission_for_weight(weight_kg)["amountCents"])
+            floor_cents = int(compute_commission_eur(weight_kg, DEFAULT_TIERS)["amountCents"])
+            req_cents = max(comm_cents, floor_cents)
+            if meta_hash and hmac.compare_digest(meta_hash, expected_hash) and amt_cents >= req_cents:
+                with self._lock:
+                    cache = self._load_paid_cache()
+                    self._prune_expired_cache(cache, now_ts)
+                    cache[sid] = {
+                        "status": "paid",
+                        "sessionId": sid,
+                        "orderHash": expected_hash,
+                        "model": model,
+                        "weightKg": weight_kg,
+                        "text": text,
+                        "amountCents": amt_cents,
+                        "amountEur": round(amt_cents / 100.0, 2),
+                        "currency": "eur",
+                        "paidAt": paid_at,
+                        "verifiedAt": now_ts,
+                    }
+                    self._save_paid_cache(cache)
         return {
             "sessionId": sid,
             "paid": bool(paid),
+            "expired": expired,
+            "expiresAtMs": expires_at_ms,
             "model": model,
             "weightKg": weight_kg,
             "text": text,
             "amountCents": amt_cents,
             "amountEur": round(amt_cents / 100.0, 2),
-            "currency": str(data.get("currency") or "eur").lower(),
+            "currency": currency,
         }
+
+    def active_paid_orders(self) -> list[dict[str, Any]]:
+        """Return unexpired (<24h) paid receipts persisted locally for UI & reload recovery."""
+        now_ts = int(time.time())
+        with self._lock:
+            cache = self._load_paid_cache()
+            if self._prune_expired_cache(cache, now_ts):
+                self._save_paid_cache(cache)
+            out: list[tuple[int, dict[str, Any]]] = []
+            for sid, rec in cache.items():
+                if not isinstance(rec, dict) or str(rec.get("status") or "paid") != "paid":
+                    continue
+                m = str(rec.get("model") or "").strip()
+                t = str(rec.get("text") or "").strip()
+                if not m or not t:
+                    continue
+                try:
+                    w = round(float(rec.get("weightKg") or 4.5), 2)
+                    amt_eur = float(rec.get("amountEur") or 0.0)
+                except (TypeError, ValueError):
+                    continue
+                paid_ts = _entry_timestamp(rec)
+                out.append((paid_ts, {
+                    "sessionId": str(rec.get("sessionId") or sid),
+                    "model": m,
+                    "weightKg": w,
+                    "text": t,
+                    "orderKey": f"{m}|{w:.2f}|{t}",
+                    "amountEur": amt_eur,
+                    "expiresAtMs": (paid_ts + _RECEIPT_TTL_SECONDS) * 1000,
+                }))
+        out.sort(key=lambda pair: pair[0], reverse=True)
+        return [item for _, item in out]
+
+    def find_reusable_paid_session(self, model: str, weight_kg: float, clean_text: str) -> dict[str, Any] | None:
+        """Return an active (<24h) paid receipt for `(model, weight_kg, clean_text)`, reconciling pending checkouts."""
+        comm = self.commission_for_weight(weight_kg)
+        floor_comm = compute_commission_eur(weight_kg, DEFAULT_TIERS)
+        required_cents = max(int(comm["amountCents"]), int(floor_comm["amountCents"]))
+        expected_hash = compute_order_hash(model, weight_kg, clean_text)
+        now_ts = int(time.time())
+        pending_sids: list[tuple[int, str]] = []
+        with self._lock:
+            cache = self._load_paid_cache()
+            if self._prune_expired_cache(cache, now_ts):
+                self._save_paid_cache(cache)
+            for sid, rec in cache.items():
+                if not isinstance(rec, dict):
+                    continue
+                if not hmac.compare_digest(str(rec.get("orderHash", "")), expected_hash):
+                    continue
+                ts = _entry_timestamp(rec)
+                if ts <= 0 or (now_ts - ts) > _RECEIPT_TTL_SECONDS:
+                    continue
+                status = str(rec.get("status") or "paid")
+                if (
+                    status == "paid"
+                    and int(rec.get("amountCents", 0)) >= required_cents
+                    and str(rec.get("currency", "")).lower() == "eur"
+                ):
+                    return {"alreadyPaid": True, "expiresAtMs": (ts + _RECEIPT_TTL_SECONDS) * 1000, **rec}
+                if status == "pending":
+                    pending_sids.append((ts, str(rec.get("sessionId") or sid)))
+
+        for _, sid in sorted(pending_sids, key=lambda pair: pair[0], reverse=True)[:5]:
+            try:
+                verified = self.verify_paid_session_for_order(sid, model, weight_kg, clean_text)
+                return {"alreadyPaid": True, **verified}
+            except LicenseError:
+                continue
+        return None
 
     def verify_paid_session_for_order(
         self,
@@ -271,7 +426,7 @@ class LicenseManager:
         weight_kg: float,
         clean_text: str,
     ) -> dict[str, Any]:
-        """Verify Stripe Checkout payment is complete, un-tampered, and bound to `(model, weight_kg, clean_text)`."""
+        """Verify Stripe Checkout payment is complete, un-tampered, <24h old, and bound to `(model, weight_kg, clean_text)`."""
         sid = str(session_id or "").strip()
         if not _SESSION_ID_RE.match(sid):
             raise LicenseError("Payment required before downloading. Click Pay & Download 3MF.")
@@ -286,16 +441,17 @@ class LicenseManager:
         with self._lock:
             cache = self._load_paid_cache()
             rec = cache.get(sid)
-            if rec is not None:
-                verified_at = int(rec.get("verifiedAt", 0) or 0)
-                if (now_ts - verified_at) > _RECEIPT_TTL_SECONDS:
-                    rec = None
+            if rec is not None and str(rec.get("status") or "paid") == "paid":
+                paid_ts = _entry_timestamp(rec)
+                if paid_ts <= 0 or (now_ts - paid_ts) > _RECEIPT_TTL_SECONDS:
+                    del cache[sid]
+                    self._save_paid_cache(cache)
                 elif (
                     hmac.compare_digest(str(rec.get("orderHash", "")), expected_hash)
                     and int(rec.get("amountCents", 0)) >= required_cents
                     and str(rec.get("currency", "")).lower() == "eur"
                 ):
-                    return {"paid": True, **rec}
+                    return {"paid": True, "expiresAtMs": (paid_ts + _RECEIPT_TTL_SECONDS) * 1000, **rec}
                 else:
                     raise LicenseError("This payment receipt belongs to a different urn configuration or weight.")
 
@@ -316,17 +472,26 @@ class LicenseManager:
         meta_hash = str((data.get("metadata") or {}).get("order_hash") or "")
         if not hmac.compare_digest(meta_hash, expected_hash):
             raise LicenseError("Urn model, weight, or name changed after payment. Please pay for the current configuration.")
+        paid_at = _parse_paid_at(data, now_ts)
+        if (now_ts - paid_at) > _RECEIPT_TTL_SECONDS:
+            raise LicenseError("This payment receipt expired after 24 hours. Please complete a new checkout.")
 
         receipt = {
+            "status": "paid",
             "sessionId": sid,
             "orderHash": expected_hash,
+            "model": model,
+            "weightKg": round(float(weight_kg), 2),
+            "text": clean_text,
             "amountCents": amt_total,
             "amountEur": round(amt_total / 100.0, 2),
             "currency": "eur",
-            "verifiedAt": int(time.time()),
+            "paidAt": paid_at,
+            "verifiedAt": now_ts,
         }
         with self._lock:
             cache = self._load_paid_cache()
+            self._prune_expired_cache(cache, now_ts)
             cache[sid] = receipt
             self._save_paid_cache(cache)
-        return {"paid": True, **receipt}
+        return {"paid": True, "expiresAtMs": (paid_at + _RECEIPT_TTL_SECONDS) * 1000, **receipt}

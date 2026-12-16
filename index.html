@@ -158,19 +158,47 @@ let commissionTiers = [
   { max_kg: null, amount_eur: 6.00, label: "Above 10 kg" },
 ];
 const ML_PER_FL_OZ = 29.5735;
-let paidOrder = null;
-try { paidOrder = JSON.parse(sessionStorage.getItem("paidUrnReceipt") || "null"); } catch {}
+const RECEIPTS_KEY = "paidUrnReceiptsV1";
 
+function loadPaidReceipts() {
+  let map = {};
+  try { map = JSON.parse(localStorage.getItem(RECEIPTS_KEY) || "{}") || {}; } catch {}
+  const now = Date.now();
+  let changed = false;
+  for (const k of Object.keys(map)) {
+    if (!map[k] || !map[k].sessionId || Number(map[k].expiresAtMs || 0) <= now) { delete map[k]; changed = true; }
+  }
+  if (changed) try { localStorage.setItem(RECEIPTS_KEY, JSON.stringify(map)); } catch {}
+  return map;
+}
+function savePaidReceipt(orderKey, sessionId, expiresAtMs = Date.now() + 86400000) {
+  if (!orderKey || !sessionId) return;
+  const map = loadPaidReceipts();
+  map[orderKey] = { sessionId, expiresAtMs };
+  try { localStorage.setItem(RECEIPTS_KEY, JSON.stringify(map)); } catch {}
+}
+function clearPaidReceipt(orderKey) {
+  const map = loadPaidReceipts();
+  if (map[orderKey]) { delete map[orderKey]; try { localStorage.setItem(RECEIPTS_KEY, JSON.stringify(map)); } catch {} }
+}
+function syncReceiptsFromStatus(list) {
+  if (!Array.isArray(list) || !list.length) return;
+  const map = loadPaidReceipts();
+  for (const r of list) {
+    if (r && r.orderKey && r.sessionId && Number(r.expiresAtMs || 0) > Date.now()) {
+      map[r.orderKey] = { sessionId: r.sessionId, expiresAtMs: Number(r.expiresAtMs) };
+    }
+  }
+  try { localStorage.setItem(RECEIPTS_KEY, JSON.stringify(map)); } catch {}
+}
 function currentOrderKey() {
-  const w = clampWeightKg(weightSlider ? weightSlider.value : 4.5).toFixed(2);
-  const txt = input ? input.value.trim() : "";
-  const m = modelSelect ? modelSelect.value : "cat";
-  return `${m}|${w}|${txt}`;
+  return `${modelSelect ? modelSelect.value : "cat"}|${clampWeightKg(weightSlider ? weightSlider.value : 4.5).toFixed(2)}|${(input ? input.value : "").trim()}`;
 }
-
-function hasMatchingPaidOrder() {
-  return Boolean(paidOrder && paidOrder.sessionId && paidOrder.orderKey === currentOrderKey());
+function getMatchingPaidSessionId() {
+  const rec = loadPaidReceipts()[currentOrderKey()];
+  return rec && rec.sessionId ? rec.sessionId : "";
 }
+function hasMatchingPaidOrder() { return Boolean(getMatchingPaidSessionId()); }
 
 function computeCommissionEur(weightKg) {
   const w = Math.round(Number(weightKg) * 100) / 100;
@@ -186,96 +214,15 @@ function computeCommissionEur(weightKg) {
 }
 
 const MODEL_SPECS = {
-  cat: {
-    label: "Domestic Shorthair Cat Urn (Complete)",
-    origCapacityMl: 455.7,
-    origDiamMm: 100.00,
-    origHeightMm: 145.11,
-    lidOrigDiamMm: 64.61,
-    lidOrigHeightMm: 8.78,
-    typicalWeightKg: 4.5,
-    camTargetZ: 50,
-  },
-  scottish_fold: {
-    label: "Scottish Fold Cat Urn (Complete)",
-    origCapacityMl: 507.7,
-    origDiamMm: 100.00,
-    origHeightMm: 149.48,
-    lidOrigDiamMm: 64.61,
-    lidOrigHeightMm: 8.78,
-    typicalWeightKg: 4.5,
-    camTargetZ: 52,
-  },
-  siberian: {
-    label: "Siberian Cat Urn (Complete)",
-    origCapacityMl: 371.5,
-    origDiamMm: 100.00,
-    origHeightMm: 137.63,
-    lidOrigDiamMm: 64.61,
-    lidOrigHeightMm: 8.78,
-    typicalWeightKg: 6.0,
-    camTargetZ: 48,
-  },
-  sphynx: {
-    label: "Sphynx Cat Urn (Complete)",
-    origCapacityMl: 275.2,
-    origDiamMm: 100.00,
-    origHeightMm: 163.07,
-    lidOrigDiamMm: 64.61,
-    lidOrigHeightMm: 8.78,
-    typicalWeightKg: 4.1,
-    camTargetZ: 57,
-  },
-  bengal: {
-    label: "Bengal Cat Urn (Complete)",
-    origCapacityMl: 268.7,
-    origDiamMm: 100.00,
-    origHeightMm: 150.47,
-    lidOrigDiamMm: 64.61,
-    lidOrigHeightMm: 8.78,
-    typicalWeightKg: 5.2,
-    camTargetZ: 53,
-  },
-  siamese: {
-    label: "Siamese Cat Urn (Complete)",
-    origCapacityMl: 249.4,
-    origDiamMm: 100.00,
-    origHeightMm: 158.65,
-    lidOrigDiamMm: 64.61,
-    lidOrigHeightMm: 8.78,
-    typicalWeightKg: 3.8,
-    camTargetZ: 56,
-  },
-  norwegian: {
-    label: "Norwegian Cat Urn (Complete)",
-    origCapacityMl: 353.4,
-    origDiamMm: 100.00,
-    origHeightMm: 133.11,
-    lidOrigDiamMm: 64.61,
-    lidOrigHeightMm: 8.78,
-    typicalWeightKg: 6.2,
-    camTargetZ: 47,
-  },
-  maine_coon: {
-    label: "Maine Coon Cat Urn (Complete)",
-    origCapacityMl: 346.6,
-    origDiamMm: 100.00,
-    origHeightMm: 151.82,
-    lidOrigDiamMm: 64.61,
-    lidOrigHeightMm: 8.78,
-    typicalWeightKg: 7.5,
-    camTargetZ: 53,
-  },
-  base: {
-    label: "Blank Base Only (with Screw)",
-    origCapacityMl: 467.2,
-    origDiamMm: 99.36,
-    origHeightMm: 11.80,
-    lidOrigDiamMm: 64.61,
-    lidOrigHeightMm: 8.78,
-    typicalWeightKg: 4.5,
-    camTargetZ: 6,
-  },
+  cat: { label: "Domestic Shorthair Cat Urn (Complete)", origCapacityMl: 455.7, origDiamMm: 100.00, origHeightMm: 145.11, lidOrigDiamMm: 64.61, lidOrigHeightMm: 8.78, typicalWeightKg: 4.5, camTargetZ: 50 },
+  scottish_fold: { label: "Scottish Fold Cat Urn (Complete)", origCapacityMl: 507.7, origDiamMm: 100.00, origHeightMm: 149.48, lidOrigDiamMm: 64.61, lidOrigHeightMm: 8.78, typicalWeightKg: 4.5, camTargetZ: 52 },
+  siberian: { label: "Siberian Cat Urn (Complete)", origCapacityMl: 371.5, origDiamMm: 100.00, origHeightMm: 137.63, lidOrigDiamMm: 64.61, lidOrigHeightMm: 8.78, typicalWeightKg: 6.0, camTargetZ: 48 },
+  sphynx: { label: "Sphynx Cat Urn (Complete)", origCapacityMl: 275.2, origDiamMm: 100.00, origHeightMm: 163.07, lidOrigDiamMm: 64.61, lidOrigHeightMm: 8.78, typicalWeightKg: 4.1, camTargetZ: 57 },
+  bengal: { label: "Bengal Cat Urn (Complete)", origCapacityMl: 268.7, origDiamMm: 100.00, origHeightMm: 150.47, lidOrigDiamMm: 64.61, lidOrigHeightMm: 8.78, typicalWeightKg: 5.2, camTargetZ: 53 },
+  siamese: { label: "Siamese Cat Urn (Complete)", origCapacityMl: 249.4, origDiamMm: 100.00, origHeightMm: 158.65, lidOrigDiamMm: 64.61, lidOrigHeightMm: 8.78, typicalWeightKg: 3.8, camTargetZ: 56 },
+  norwegian: { label: "Norwegian Cat Urn (Complete)", origCapacityMl: 353.4, origDiamMm: 100.00, origHeightMm: 133.11, lidOrigDiamMm: 64.61, lidOrigHeightMm: 8.78, typicalWeightKg: 6.2, camTargetZ: 47 },
+  maine_coon: { label: "Maine Coon Cat Urn (Complete)", origCapacityMl: 346.6, origDiamMm: 100.00, origHeightMm: 151.82, lidOrigDiamMm: 64.61, lidOrigHeightMm: 8.78, typicalWeightKg: 7.5, camTargetZ: 53 },
+  base: { label: "Blank Base Only (with Screw)", origCapacityMl: 467.2, origDiamMm: 99.36, origHeightMm: 11.80, lidOrigDiamMm: 64.61, lidOrigHeightMm: 8.78, typicalWeightKg: 4.5, camTargetZ: 6 },
 };
 
 let previewLoadedScale = null;
@@ -465,7 +412,9 @@ async function call(endpoint, extraBody = {}) {
       const data = await res.json();
       if (data && data.error) msg = data.error;
     } catch {}
-    throw new Error(msg);
+    const err = new Error(msg);
+    err.status = res.status;
+    throw err;
   }
   return res;
 }
@@ -481,7 +430,10 @@ async function preview() {
       const lidDiam = res.headers.get("X-Lid-Diam-Mm") || (spec.lidOrigDiamMm * scale).toFixed(1);
       setStatus(`Preview ready (Urn + Ø ${lidDiam} mm Lid). Drag to rotate, scroll to zoom.`);
     }
-  } catch (e) { setStatus(e.message, "err"); } finally { busy(false); }
+  } catch (e) {
+    if (e && e.status === 402) { clearPaidReceipt(currentOrderKey()); updateSliderReadout(false); }
+    setStatus(e.message, "err");
+  } finally { busy(false); }
 }
 
 async function download3mf(checkoutSessionId = "") {
@@ -502,7 +454,10 @@ async function download3mf(checkoutSessionId = "") {
       setTimeout(() => URL.revokeObjectURL(a.href), 60000);
       setStatus(`Downloaded ${fileName} (${(blob.size / 1e6).toFixed(1)} MB) in ${((performance.now() - t0) / 1000).toFixed(1)} s.`, "ok");
     }
-  } catch (e) { setStatus(e.message, "err"); } finally { busy(false); }
+  } catch (e) {
+    if (e && e.status === 402) { clearPaidReceipt(currentOrderKey()); updateSliderReadout(false); }
+    setStatus(e.message, "err");
+  } finally { busy(false); }
 }
 
 async function handleDownloadClick() {
@@ -511,7 +466,7 @@ async function handleDownloadClick() {
     return;
   }
   if (hasMatchingPaidOrder()) {
-    await download3mf(paidOrder.sessionId);
+    await download3mf(getMatchingPaidSessionId());
     return;
   }
   const text = input.value.trim();
@@ -523,11 +478,18 @@ async function handleDownloadClick() {
     return;
   }
   busy(true);
-  setStatus(`Opening Stripe Checkout (€${comm.amountEur.toFixed(2)})…`);
+  setStatus(`Verifying printer export & opening checkout (€${comm.amountEur.toFixed(2)})…`);
   try {
     const res = await call("/api/checkout/create");
     if (!res) { busy(false); return; }
     const data = await res.json();
+    if (data.alreadyPaid && data.sessionId) {
+      savePaidReceipt(currentOrderKey(), data.sessionId, Number(data.expiresAtMs) || (Date.now() + 86400000));
+      updateSliderReadout(false);
+      setStatus("Active 24h payment found — downloading Bambu .3mf without charging again…", "ok");
+      await download3mf(data.sessionId);
+      return;
+    }
     const targetUrl = new URL(String(data.checkoutUrl || ""));
     if (targetUrl.origin !== "https://checkout.stripe.com") {
       throw new Error("Blocked unexpected checkout redirect URL.");
@@ -603,6 +565,7 @@ function syncModelsFromStatus(s, isInitial = false) {
   stripeConfigured = Boolean(s.stripeConfigured);
   stripeTestMode = Boolean(s.stripeTestMode);
   if (Array.isArray(s.commissionTiers) && s.commissionTiers.length) commissionTiers = s.commissionTiers;
+  syncReceiptsFromStatus(s.activePaidOrders);
   updateModeBarUI();
 
   if (!Array.isArray(s.models) || s.models.length === 0) return;
@@ -701,13 +664,19 @@ async function handleStripeReturn() {
     input.value = txt;
     $("count").textContent = String(txt.length);
     setCameraForModel(modelSelect.value);
+    if (info.expired) {
+      clearPaidReceipt(currentOrderKey());
+      updateSliderReadout(false);
+      setStatus("This payment receipt expired after 24 hours. Click Pay & Download 3MF to start a new order.", "err");
+      busy(false);
+      return true;
+    }
     if (!info.paid) {
       setStatus("Stripe payment was not completed.", "err");
       busy(false);
       return true;
     }
-    paidOrder = { sessionId: sid, orderKey: currentOrderKey() };
-    try { sessionStorage.setItem("paidUrnReceipt", JSON.stringify(paidOrder)); } catch {}
+    savePaidReceipt(currentOrderKey(), sid, Number(info.expiresAtMs) || (Date.now() + 86400000));
     updateSliderReadout(true);
     setStatus(`Payment confirmed (€${Number(info.amountEur || 0).toFixed(2)})! Downloading Bambu .3mf…`, "ok");
     await download3mf(sid);

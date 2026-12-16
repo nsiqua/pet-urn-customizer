@@ -30,6 +30,7 @@ ASSETS_DIR = WORKSPACE_DIR / "assets"
 DEFLATE_LEVEL = 6
 PARALLEL_WORKERS = min(8, max(2, os.cpu_count() or 4))
 _COMPRESS_POOL = ThreadPoolExecutor(max_workers=PARALLEL_WORKERS)
+_XML_CHUNK_ROWS = 150_000
 
 PLATE_SIZE_MM = 256.0
 SAFE_MIN_MM = 10.0
@@ -140,35 +141,56 @@ def _compress_raw_deflate_task(args: tuple[bytes, int, bool]) -> tuple[bytes, in
     return comp, (zlib.crc32(data, 0) & 0xFFFFFFFF), len(data)
 
 
-def parallel_compress_deflate(raw_blocks: list[bytes], level: int = DEFLATE_LEVEL) -> tuple[bytes, int, int]:
-    """Compress XML byte blocks across threads into one valid raw DEFLATE stream."""
-    chunks: list[bytes] = []
-    for blk in raw_blocks:
-        if not blk:
-            continue
-        if len(blk) < 512_000:
-            chunks.append(blk)
-            continue
-        step = max(256_000, len(blk) // PARALLEL_WORKERS)
-        pos = 0
-        while pos < len(blk):
-            if pos + step >= len(blk):
-                end = len(blk)
-            else:
-                nl = blk.find(b"\n", pos + step)
-                end = len(blk) if nl == -1 else nl + 1
-            chunks.append(blk[pos:end])
-            pos = end
-    if not chunks:
-        return _compress_raw_deflate_task((b"", level, True))
-    tasks = [(c, level, i == len(chunks) - 1) for i, c in enumerate(chunks)]
+def _compress_chunk_stream(chunk_iter: Any, level: int = DEFLATE_LEVEL) -> tuple[bytes, int, int]:
+    """Compress yielded XML byte blocks across threads in bounded waves (`O(chunk)` peak RAM)."""
     parts: list[bytes] = []
     total_crc, total_len = 0, 0
-    for comp, crc, length in _COMPRESS_POOL.map(_compress_raw_deflate_task, tasks):
-        parts.append(comp)
-        total_crc = crc32_combine(total_crc, crc, length)
-        total_len += length
+    wave: list[bytes] = []
+    wave_cap = max(1, PARALLEL_WORKERS)
+
+    def _flush(final_wave: bool) -> None:
+        nonlocal total_crc, total_len
+        n = len(wave)
+        tasks = [(blk, level, final_wave and (idx == n - 1)) for idx, blk in enumerate(wave)]
+        for comp, crc, length in _COMPRESS_POOL.map(_compress_raw_deflate_task, tasks):
+            parts.append(comp)
+            total_crc = crc32_combine(total_crc, crc, length)
+            total_len += length
+        wave.clear()
+
+    for blk in chunk_iter:
+        if not blk:
+            continue
+        if len(wave) >= wave_cap:
+            _flush(final_wave=False)
+        wave.append(blk)
+    if not wave:
+        return _compress_raw_deflate_task((b"", level, True))
+    _flush(final_wave=True)
     return b"".join(parts), total_crc, total_len
+
+
+def parallel_compress_deflate(raw_blocks: list[bytes], level: int = DEFLATE_LEVEL) -> tuple[bytes, int, int]:
+    """Compress XML byte blocks across threads into one valid raw DEFLATE stream."""
+    def _iter_split() -> Any:
+        for blk in raw_blocks:
+            if not blk:
+                continue
+            if len(blk) < 512_000:
+                yield blk
+                continue
+            step = max(256_000, len(blk) // PARALLEL_WORKERS)
+            pos = 0
+            while pos < len(blk):
+                if pos + step >= len(blk):
+                    end = len(blk)
+                else:
+                    nl = blk.find(b"\n", pos + step)
+                    end = len(blk) if nl == -1 else nl + 1
+                yield blk[pos:end]
+                pos = end
+
+    return _compress_chunk_stream(_iter_split(), level=level)
 
 
 def _write_precompressed_zip_entry(
@@ -226,21 +248,40 @@ def _center_and_dedup_records(records: np.ndarray) -> tuple[np.ndarray, np.ndarr
     return uniq_v, tris, (float(center[0]), float(center[1]), float(center[2])), vmin, vmax
 
 
-def _serialize_object_blocks(
+def _iter_object_xml_chunks(
     object_id: int,
     uuid_str: str,
     verts: np.ndarray,
     tris: np.ndarray,
-) -> list[bytes]:
+    chunk_rows: int = _XML_CHUNK_ROWS,
+) -> Any:
+    """Yield bounded ASCII XML byte chunks for a mesh without allocating a giant whole-mesh string."""
+    step = max(1, int(chunk_rows))
     head = (
         f'  <object id="{object_id}" p:UUID="{uuid_str}" type="model">\n'
         f"   <mesh>\n    <vertices>\n"
     ).encode("utf-8")
-    v_str = "\n".join(f'     <vertex x="{x:.7g}" y="{y:.7g}" z="{z:.7g}"/>' for x, y, z in verts.tolist()) + "\n"
-    mid = b"    </vertices>\n    <triangles>\n"
-    t_str = "\n".join(f'     <triangle v1="{a}" v2="{b}" v3="{c}"/>' for a, b, c in tris.tolist()) + "\n"
-    tail = b"    </triangles>\n   </mesh>\n  </object>\n"
-    return [_MODEL_XML_HEAD, head, v_str.encode("ascii"), mid, t_str.encode("ascii"), tail, _MODEL_XML_TAIL]
+    yield _MODEL_XML_HEAD + head
+    for i in range(0, len(verts), step):
+        rows = verts[i : i + step].tolist()
+        yield "".join(f'     <vertex x="{x:.7g}" y="{y:.7g}" z="{z:.7g}"/>\n' for x, y, z in rows).encode("ascii")
+    yield b"    </vertices>\n    <triangles>\n"
+    for i in range(0, len(tris), step):
+        rows = tris[i : i + step].tolist()
+        yield "".join(f'     <triangle v1="{a}" v2="{b}" v3="{c}"/>\n' for a, b, c in rows).encode("ascii")
+    yield b"    </triangles>\n   </mesh>\n  </object>\n" + _MODEL_XML_TAIL
+
+
+def _compress_object_xml(
+    object_id: int,
+    uuid_str: str,
+    verts: np.ndarray,
+    tris: np.ndarray,
+    chunk_rows: int | None = None,
+) -> tuple[bytes, int, int]:
+    """Stream-format and parallel-compress one 3MF `<object>` XML file."""
+    rows = _XML_CHUNK_ROWS if chunk_rows is None else max(1, int(chunk_rows))
+    return _compress_chunk_stream(_iter_object_xml_chunks(object_id, uuid_str, verts, tris, chunk_rows=rows))
 
 
 def compute_plate_layout(
@@ -510,11 +551,8 @@ def assemble_bambu_3mf(
     urn_xyz = (layout["urn_xy"][0], layout["urn_xy"][1], 0.5 * urn_h)
     lid_xyz = (layout["lid_xy"][0], layout["lid_xy"][1], 0.5 * lid_h)
 
-    lid_blocks = _serialize_object_blocks(1, "000b0000-81cb-4c03-9d28-80fed5dfa1dc", lid_v, lid_tris)
-    urn_blocks = _serialize_object_blocks(3, "000c0000-81cb-4c03-9d28-80fed5dfa1dc", urn_verts, all_tris)
-
-    lid_comp, lid_crc, lid_ulen = parallel_compress_deflate(lid_blocks)
-    urn_comp, urn_crc, urn_ulen = parallel_compress_deflate(urn_blocks)
+    lid_comp, lid_crc, lid_ulen = _compress_object_xml(1, "000b0000-81cb-4c03-9d28-80fed5dfa1dc", lid_v, lid_tris)
+    urn_comp, urn_crc, urn_ulen = _compress_object_xml(3, "000c0000-81cb-4c03-9d28-80fed5dfa1dc", urn_verts, all_tris)
 
     urn_label = f"{urn_prefix}_{clean_text or model_id}.stl"
     lid_label = f"{urn_prefix}_Lid.stl"
@@ -576,3 +614,33 @@ def assemble_bambu_3mf(
             if p.is_file():
                 zf.writestr(f"Metadata/{png_name}", p.read_bytes(), compress_type=zipfile.ZIP_STORED)
     return out_buf.getvalue()
+
+
+def preflight_verify_3mf_pipeline(eng: Any, model: str, clean_text: str, weight_kg: float) -> None:
+    """Run a fast (<25 ms) end-to-end text-cutter + `.3mf` packaging self-test before Stripe checkout."""
+    base, cat_spec, sizing = eng._resolve_model_sizing(model, "model_and_lid", weight_kg)
+    base.get_lid_for_model(model)
+    front_angle = cat_spec["front_angle"] if cat_spec is not None else eng.FRONT_ANGLE
+    cutter = eng.build_cutter(clean_text, base, front_angle=front_angle, scale_factor=float(sizing["scale"]))
+    if cutter.num_tri() <= 0:
+        raise eng.EngraveError("Text outline produced no 3D geometry to engrave.")
+
+    probe_rec = np.zeros(2, dtype=STL_DTYPE)
+    probe_rec["v"][0] = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]
+    probe_rec["v"][1] = [[0.0, 0.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]]
+    probe_bytes = assemble_bambu_3mf(
+        model_id=model,
+        urn_prefix="Preflight",
+        clean_text=clean_text,
+        scale_factor=float(sizing["scale"]),
+        base_rec=probe_rec,
+        base_z_shift=0.0,
+        cat_body_rec=None,
+        cat_disc_rec=None,
+        text_azimuth_rad=0.0,
+        lid_rec=probe_rec,
+        lid_center_xy=(128.0, 128.0),
+    )
+    with zipfile.ZipFile(io.BytesIO(probe_bytes), "r") as zf:
+        if zf.testzip() is not None or "3D/Objects/object_12.model" not in zf.namelist():
+            raise RuntimeError("Preflight .3mf archive verification failed.")

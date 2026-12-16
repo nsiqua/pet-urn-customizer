@@ -152,6 +152,51 @@ class TestBambuExport(unittest.TestCase):
         self.assertGreater(len(t1), 0)
         self.assertGreater(len(t2), 0)
 
+    def test_chunked_compression_and_preflight_pipeline_verification(self) -> None:
+        import tempfile
+        from unittest import mock
+        import engraver
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            base_stl = root / "Base with Screw2.stl"
+            dach_stl = root / "Dachshund_Complete_Blank.stl"
+            lid_stl = root / "Dachshund_Lid.stl"
+            base_stl.write_bytes(stl_io.records_to_stl_bytes(self.base_rec, "Synthetic Base"))
+            base_placed = stl_io.transform_base_records_to_cat_space(self.base_rec, z_shift=5.80, xy_shift=(128.0, 128.0), scale_factor=1.0)
+            hdr = f"BLANKv1|cap_ml=139.5|face_deg=-58.2|body_tris={len(self.body_rec)}|base_tris={len(base_placed)}"
+            dach_stl.write_bytes(stl_io.records_to_stl_bytes(np.concatenate([self.body_rec, base_placed]), hdr))
+            lid_stl.write_bytes(stl_io.records_to_stl_bytes(self.lid_rec, "LIDv1|scale=1.0000|breed=Dachshund"))
+
+            synth_base = engraver.Base(base_stl, dach_stl, dach_stl, lid_stl, auto_discover=True)
+            with mock.patch.object(engraver, "_base", synth_base), mock.patch.object(engraver, "get_base", return_value=synth_base):
+                bambu_export.preflight_verify_3mf_pipeline(engraver, "dachshund", "Norris 2022-2026", 6.0)
+                with mock.patch.object(bambu_export, "_write_precompressed_zip_entry", side_effect=AttributeError("_for_archive")):
+                    with self.assertRaises(AttributeError):
+                        bambu_export.preflight_verify_3mf_pipeline(engraver, "dachshund", "Norris 2022-2026", 6.0)
+
+        with mock.patch.object(bambu_export, "_XML_CHUNK_ROWS", 50):
+            data = bambu_export.assemble_bambu_3mf(
+                model_id="dachshund",
+                urn_prefix="Dachshund",
+                clean_text="Norris 2022-2026",
+                scale_factor=1.24,
+                base_rec=self.base_rec,
+                base_z_shift=5.80,
+                cat_body_rec=self.body_rec,
+                cat_disc_rec=self.disc_rec,
+                text_azimuth_rad=-1.015,
+                lid_rec=self.lid_rec,
+                lid_center_xy=(128.0, 128.0),
+            )
+        with zipfile.ZipFile(io.BytesIO(data), "r") as zf:
+            self.assertIsNone(zf.testzip())
+            obj11 = ET.fromstring(zf.read("3D/Objects/object_11.model"))
+            obj12 = ET.fromstring(zf.read("3D/Objects/object_12.model"))
+            ns = {"m": "http://schemas.microsoft.com/3dmanufacturing/core/2015/02"}
+            self.assertGreater(len(obj11.findall(".//m:triangle", ns)), 50)
+            self.assertGreater(len(obj12.findall(".//m:triangle", ns)), 100)
+
 
 if __name__ == "__main__":
     unittest.main()

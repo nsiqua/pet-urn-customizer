@@ -9,8 +9,10 @@ import importlib
 import json
 import logging
 import os
+import re
 import sys
 import threading
+import time
 import traceback
 import types
 import urllib.parse
@@ -48,6 +50,7 @@ _stl_mtime = STL_FILE.stat().st_mtime if STL_FILE.exists() else 0.0
 _bambu_mtime = BAMBU_FILE.stat().st_mtime if BAMBU_FILE.exists() else 0.0
 _lic_mtime = LIC_FILE.stat().st_mtime if LIC_FILE.exists() else 0.0
 _RELOAD_LOCK = threading.Lock()
+_ERROR_LOG_LOCK = threading.Lock()
 _BASE_LOCK = engraver._LOCK
 _license_mgr = licensing.LicenseManager()
 _load_error: str | None = None
@@ -113,6 +116,34 @@ def _current_engraver() -> types.ModuleType:
                 _engr_mtime, _cat_mtime, _stl_mtime, _bambu_mtime = mtime, c_mtime, s_mtime, b_mtime
                 logger.info("[server] reloaded customizer modules")
         return engraver
+
+
+def _record_server_error(context: str, exc: BaseException, error_log: Path | None = None) -> str:
+    """Append full diagnostic traceback to `server_error.log` and return a safe actionable message."""
+    target = ERROR_LOG if error_log is None else error_log
+    logger.exception("[server] %s failed", context)
+    try:
+        stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        entry = f"\n=== {stamp} [{context}] ===\n{traceback.format_exc()}"
+        with _ERROR_LOG_LOCK:
+            if target.exists() and target.stat().st_size > 2 * 1024 * 1024:
+                target.write_text(entry, encoding="utf-8")
+            else:
+                with target.open("a", encoding="utf-8") as fh:
+                    fh.write(entry)
+    except OSError:
+        pass
+    if isinstance(exc, MemoryError):
+        return (
+            "Not enough free memory to build the 3MF right now. Close unused apps/tabs and click "
+            "Download Paid 3MF Again (your payment is saved for 24 hours — no second charge)."
+        )
+    detail = str(exc).strip().replace("\r", " ").replace("\n", " ")
+    detail = re.sub(r"[A-Za-z]:\\[^\s'\"]+", "<path>", detail)[:140] or "unexpected failure"
+    return (
+        f"Internal error ({type(exc).__name__}: {detail}). Logged to server_error.log "
+        "(if you already paid, your receipt is saved for 24 hours — no second charge)."
+    )
 
 
 def _current_license_mgr() -> licensing.LicenseManager:
@@ -357,6 +388,10 @@ class Handler(BaseHTTPRequestHandler):
                 text, model, _, weight_kg, _, _ = _parse_engrave_request(self.headers, self.rfile, eng)
                 _, _, sizing = eng._resolve_model_sizing(model, "model_and_lid", weight_kg)
                 clean_name = eng.normalise_text(text)
+                reusable = lic.find_reusable_paid_session(model, sizing["weightKg"], clean_name)
+                if reusable is not None:
+                    return self._send(200, json.dumps(reusable).encode("utf-8"), "application/json", {"Cache-Control": "no-store"})
+                eng._bambu_export_mod.preflight_verify_3mf_pipeline(eng, model, clean_name, sizing["weightKg"])
                 base_obj = eng.get_base()
                 spec = base_obj.get_spec(model) or eng.MODEL_SPECS[model]
                 session = lic.create_checkout_session(
@@ -369,9 +404,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, json.dumps(session).encode("utf-8"), "application/json", {"Cache-Control": "no-store"})
             except (eng.EngraveError, licensing.LicenseError) as exc:
                 return self._error(400, str(exc))
-            except Exception:
-                logger.exception("[server] checkout creation failed")
-                return self._error(500, "Internal server error while creating checkout session.")
+            except Exception as exc:
+                return self._error(500, _record_server_error("checkout_create", exc))
 
         if path not in ("/api/preview", "/api/engrave"):
             return self._error(404, "Not found")
@@ -382,6 +416,10 @@ class Handler(BaseHTTPRequestHandler):
                     return self._error(400, "Licensee edition only supports Model and Lid export.")
                 _, _, check_sizing = eng._resolve_model_sizing(model, "model_and_lid", weight_kg)
                 clean_check = eng.normalise_text(text)
+                if not checkout_sid.strip():
+                    reusable = lic.find_reusable_paid_session(model, check_sizing["weightKg"], clean_check)
+                    if reusable is not None:
+                        checkout_sid = str(reusable["sessionId"])
                 lic.verify_paid_session_for_order(checkout_sid, model, check_sizing["weightKg"], clean_check)
 
             if path == "/api/engrave" and export_format == "3mf":
@@ -396,9 +434,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._error(402, str(exc))
         except eng.EngraveError as exc:
             return self._error(400, str(exc))
-        except Exception:
-            logger.exception("[server] export failed")
-            return self._error(500, "Internal server error while generating export.")
+        except Exception as exc:
+            return self._error(500, _record_server_error("export", exc))
 
         eff_fmt = "3mf" if (path == "/api/engrave" and export_format == "3mf") else "stl"
         filename = _format_download_filename(eng, model, export_mode, name, sizing, export_format=eff_fmt)

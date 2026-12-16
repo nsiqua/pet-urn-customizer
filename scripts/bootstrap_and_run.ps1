@@ -275,15 +275,40 @@ if (-not $AlreadyUp -and -not (Test-TcpPortFree $Port)) {
 }
 $Url = "http://127.0.0.1:$Port"
 
-if (-not $AlreadyUp) {
-    Write-Host "Checking GitHub for app and breed updates..." -ForegroundColor DarkGray
-    $prevEAP = $ErrorActionPreference
-    $ErrorActionPreference = 'Continue'
-    try {
-        & $VenvPython (Join-Path $Root "updater.py")
-    } finally {
-        $ErrorActionPreference = $prevEAP
+Write-Host "Checking GitHub for app and breed updates..." -ForegroundColor DarkGray
+$codeUpdatedByLauncher = $false
+$prevEAP = $ErrorActionPreference
+$ErrorActionPreference = 'Continue'
+try {
+    $updOut = (& $VenvPython (Join-Path $Root "updater.py") 2>$null) -join "`n"
+    if ($updOut) {
+        try {
+            $updObj = $updOut | ConvertFrom-Json -ErrorAction SilentlyContinue
+            if ($updObj -and ($updObj.code_updated -eq $true)) { $codeUpdatedByLauncher = $true }
+        } catch {}
     }
+} finally {
+    $ErrorActionPreference = $prevEAP
+}
+if ($AlreadyUp -and $codeUpdatedByLauncher) {
+    Write-Host "Restarting local server to apply newly downloaded update..." -ForegroundColor Yellow
+    try {
+        $pids = Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue |
+            Where-Object { $_.LocalAddress -in @('127.0.0.1', '::1', '0.0.0.0', '::') } |
+            Select-Object -ExpandProperty OwningProcess -Unique
+        foreach ($procId in $pids) {
+            $proc = Get-Process -Id $procId -ErrorAction SilentlyContinue
+            $cim = Get-CimInstance Win32_Process -Filter "ProcessId = $procId" -ErrorAction SilentlyContinue
+            if ($proc -and $proc.ProcessName -like 'python*' -and $cim -and $cim.CommandLine -like '*server.py*') {
+                Stop-Process -Id $procId -Force -ErrorAction SilentlyContinue
+            }
+        }
+    } catch {}
+    for ($waitIdx = 0; $waitIdx -lt 15; $waitIdx++) {
+        if (Test-TcpPortFree $Port) { break }
+        Start-Sleep -Milliseconds 200
+    }
+    $AlreadyUp = $false
 }
 Sync-Dependencies
 

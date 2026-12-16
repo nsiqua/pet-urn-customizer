@@ -8,6 +8,7 @@ import struct
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import urllib.parse
 import zipfile
@@ -277,6 +278,101 @@ class TestModeControlAndStripePaywall(unittest.TestCase):
             with self.assertRaises(licensing.LicenseError):
                 mgr.verify_paid_session_for_order("cs_test_Underpaid1", "dachshund", 15.0, "Rex")
 
+    def test_24h_receipt_recovery_pending_reconciliation_and_expiry(self) -> None:
+        mgr = licensing.LicenseManager(
+            workspace_dir=self.root,
+            stripe_config_path=self.stripe_cfg,
+            master_key_path=self.master_key,
+            paid_sessions_path=self.paid_file,
+        )
+        self.assertIsNone(mgr.find_reusable_paid_session("dachshund", 6.0, "Norris 2022-2026"))
+
+        o_hash = licensing.compute_order_hash("dachshund", 6.0, "Norris 2022-2026")
+        create_resp = _FakeHttpResponse(200, {
+            "id": "cs_test_PendingRecover1",
+            "url": "https://checkout.stripe.com/c/pay/cs_test_PendingRecover1",
+        })
+        with mock.patch("urllib.request.urlopen", return_value=create_resp):
+            mgr.create_checkout_session("dachshund", "Dachshund Dog Urn", 6.0, "Norris 2022-2026", "http://127.0.0.1:8000")
+
+        now = int(time.time())
+        paid_resp = _FakeHttpResponse(200, {
+            "id": "cs_test_PendingRecover1",
+            "status": "complete",
+            "payment_status": "paid",
+            "currency": "eur",
+            "amount_total": 320,
+            "created": now - 120,
+            "metadata": {
+                "order_hash": o_hash,
+                "model": "dachshund",
+                "weight_kg": "6.00",
+                "text": "Norris 2022-2026",
+            },
+        })
+        with mock.patch("urllib.request.urlopen", return_value=paid_resp):
+            reconciled = mgr.find_reusable_paid_session("dachshund", 6.0, "Norris 2022-2026")
+        self.assertIsNotNone(reconciled)
+        assert reconciled is not None
+        self.assertTrue(reconciled["alreadyPaid"])
+        self.assertEqual(reconciled["sessionId"], "cs_test_PendingRecover1")
+
+        # Simulated app restart within 24 hours: local .paid_sessions.json recovers with 0 network calls
+        mgr_restarted = licensing.LicenseManager(
+            workspace_dir=self.root,
+            stripe_config_path=self.stripe_cfg,
+            master_key_path=self.master_key,
+            paid_sessions_path=self.paid_file,
+        )
+        with mock.patch("urllib.request.urlopen", side_effect=AssertionError("Should not call Stripe for cached 24h receipt")):
+            cached = mgr_restarted.find_reusable_paid_session("dachshund", 6.0, "Norris 2022-2026")
+        self.assertIsNotNone(cached)
+        assert cached is not None
+        self.assertEqual(cached["sessionId"], "cs_test_PendingRecover1")
+        active = mgr_restarted.active_paid_orders()
+        self.assertEqual(len(active), 1)
+        self.assertEqual(active[0]["orderKey"], "dachshund|6.00|Norris 2022-2026")
+
+        # Simulate > 24 hours elapsed -> expired cleanly so a later identical order charges again
+        raw_cache = json.loads(self.paid_file.read_text("utf-8"))
+        raw_cache["cs_test_PendingRecover1"]["paidAt"] = now - 86401
+        raw_cache["cs_test_PendingRecover1"]["verifiedAt"] = now - 86401
+        self.paid_file.write_text(json.dumps(raw_cache), encoding="utf-8")
+
+        self.assertIsNone(mgr_restarted.find_reusable_paid_session("dachshund", 6.0, "Norris 2022-2026"))
+        self.assertEqual(mgr_restarted.active_paid_orders(), [])
+        expired_stripe_resp = _FakeHttpResponse(200, {
+            "id": "cs_test_PendingRecover1",
+            "status": "complete",
+            "payment_status": "paid",
+            "currency": "eur",
+            "amount_total": 320,
+            "created": now - 86401,
+            "metadata": {"order_hash": o_hash},
+        })
+        with mock.patch("urllib.request.urlopen", return_value=expired_stripe_resp):
+            with self.assertRaises(licensing.LicenseError):
+                mgr_restarted.verify_paid_session_for_order("cs_test_PendingRecover1", "dachshund", 6.0, "Norris 2022-2026")
+            expired_status = mgr_restarted.fetch_checkout_session_status("cs_test_PendingRecover1")
+            self.assertFalse(expired_status["paid"])
+            self.assertTrue(expired_status["expired"])
+            self.assertEqual(mgr_restarted.active_paid_orders(), [])
+
+        # Session missing metadata.order_hash must NOT be cached as paid by fetch_checkout_session_status
+        no_hash_resp = _FakeHttpResponse(200, {
+            "id": "cs_test_NoHash1",
+            "status": "complete",
+            "payment_status": "paid",
+            "currency": "eur",
+            "amount_total": 320,
+            "created": now,
+            "metadata": {"model": "dachshund", "weight_kg": "6.00", "text": "NoHash"},
+        })
+        with mock.patch("urllib.request.urlopen", return_value=no_hash_resp):
+            nh = mgr_restarted.fetch_checkout_session_status("cs_test_NoHash1")
+            self.assertTrue(nh["paid"])
+            self.assertIsNone(mgr_restarted.find_reusable_paid_session("dachshund", 6.0, "NoHash"))
+
 
 class TestServerPaywallAnd3mfAPI(unittest.TestCase):
     @classmethod
@@ -445,6 +541,79 @@ class TestServerPaywallAnd3mfAPI(unittest.TestCase):
             c_sw, _, b_sw = self._req("POST", "/api/mode", {"mode": "licensee"})
             self.assertEqual(c_sw, 200)
             self.assertEqual(json.loads(b_sw)["appMode"], "licensee")
+
+    def test_preflight_blocks_checkout_before_stripe_and_export_500_logs_diagnostics(self) -> None:
+        mgr_lic = licensing.LicenseManager(
+            workspace_dir=self.lic_root,
+            stripe_config_path=self.stripe_cfg,
+            master_key_path=self.master_key,
+            paid_sessions_path=self.paid_file,
+        )
+        err_log = self.lic_root / "server_error.log"
+        with mock.patch.object(engraver, "_base", self.synth_base), \
+             mock.patch.object(engraver, "get_base", return_value=self.synth_base), \
+             mock.patch.object(server, "_current_engraver", return_value=engraver), \
+             mock.patch.object(server, "_license_mgr", mgr_lic), \
+             mock.patch.object(server, "ERROR_LOG", err_log):
+
+            # 1. Pre-flight failure blocks checkout BEFORE touching Stripe
+            with mock.patch.object(
+                engraver._bambu_export_mod,
+                "preflight_verify_3mf_pipeline",
+                side_effect=RuntimeError("Simulated broken 3MF exporter"),
+            ), mock.patch(
+                "urllib.request.urlopen",
+                side_effect=AssertionError("Stripe must not be called if preflight fails"),
+            ):
+                c_fail, _, b_fail = self._req("POST", "/api/checkout/create", {
+                    "text": "Norris 2022-2026", "model": "dachshund", "weightKg": 6.0,
+                })
+                self.assertEqual(c_fail, 500)
+                self.assertIn("Simulated broken 3MF exporter", json.loads(b_fail)["error"])
+                self.assertTrue(err_log.is_file())
+                self.assertIn("RuntimeError: Simulated broken 3MF exporter", err_log.read_text("utf-8"))
+
+            # 2. Paid session reuse via /api/checkout/create and /api/engrave without double charging
+            o_hash = licensing.compute_order_hash("dachshund", 6.0, "Norris 2022-2026")
+            now = int(time.time())
+            with mock.patch("urllib.request.urlopen", side_effect=[
+                _FakeHttpResponse(200, {"id": "cs_test_ReuseHttp1", "url": "https://checkout.stripe.com/c/pay/cs_test_ReuseHttp1"}),
+                _FakeHttpResponse(200, {
+                    "id": "cs_test_ReuseHttp1", "status": "complete", "payment_status": "paid",
+                    "currency": "eur", "amount_total": 320, "created": now,
+                    "metadata": {"order_hash": o_hash, "model": "dachshund", "weight_kg": "6.00", "text": "Norris 2022-2026"},
+                }),
+            ]):
+                c1, _, _ = self._req("POST", "/api/checkout/create", {"text": "Norris 2022-2026", "model": "dachshund", "weightKg": 6.0})
+                self.assertEqual(c1, 200)
+                c2, _, b2 = self._req("GET", "/api/checkout/session?session_id=cs_test_ReuseHttp1")
+                self.assertEqual(c2, 200)
+                self.assertTrue(json.loads(b2)["paid"])
+
+            with mock.patch("urllib.request.urlopen", side_effect=AssertionError("Should reuse 24h local receipt")):
+                c3, _, b3 = self._req("POST", "/api/checkout/create", {"text": "Norris 2022-2026", "model": "dachshund", "weightKg": 6.0})
+                self.assertEqual(c3, 200)
+                self.assertTrue(json.loads(b3)["alreadyPaid"])
+                self.assertEqual(json.loads(b3)["sessionId"], "cs_test_ReuseHttp1")
+
+                c4, _, z4 = self._req("POST", "/api/engrave", {
+                    "text": "Norris 2022-2026", "model": "dachshund", "weightKg": 6.0,
+                    "exportMode": "model_and_lid", "exportFormat": "3mf", "checkoutSessionId": "",
+                })
+                self.assertEqual(c4, 200)
+                self.assertTrue(z4.startswith(b"PK\x03\x04"))
+
+            # 3. Export error writes server_error.log and reassures about 24h saved payment
+            with mock.patch.object(engraver, "engrave_bambu_3mf", side_effect=RuntimeError("boom disk full")):
+                c5, _, b5 = self._req("POST", "/api/engrave", {
+                    "text": "Norris 2022-2026", "model": "dachshund", "weightKg": 6.0,
+                    "exportMode": "model_and_lid", "exportFormat": "3mf", "checkoutSessionId": "cs_test_ReuseHttp1",
+                })
+                self.assertEqual(c5, 500)
+                msg5 = json.loads(b5)["error"]
+                self.assertIn("RuntimeError", msg5)
+                self.assertIn("24 hours", msg5)
+                self.assertIn("RuntimeError: boom disk full", err_log.read_text("utf-8"))
 
 
 if __name__ == "__main__":
