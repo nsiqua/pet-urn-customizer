@@ -47,8 +47,8 @@
   - `Base._load_lid()` calls `flip_lid_for_printing()` (`180°` X-rotation) so the flat lid back sits flush on `Z = 0` and the recessed finger handle faces `+Z` (visible from above for support-free printing).
   - Upgraded `Base with Screw2.stl` (`3,684,056` tris, `Base with Screw2.orig.stl` backup) features a shortened (`R_stop = 29.78 mm`), `45°`-double-beveled self-supporting lid stop-ring.
 - **Cutter Pre-Compensation:**
-  - Because the boolean operation happens in the unscaled base coordinate space before uniform scaling by $s$, cutter dimensions are divided by $s$ (`eff_cap_height = max_physical_height / s`, `eff_depth = DEPTH / s`, `eff_overshoot = OVERSHOOT / s`, `eff_refine = REFINE_LEN / s`, `eff_margin = EDGE_MARGIN / s`).
-  - When the scaled base wall height ($11.80 \times s\text{ mm}$) is smaller than $10.6\text{ mm}$ ($10\text{ mm} + 2 \times 0.3\text{ mm}$ margin), physical letter height automatically caps at $\text{scaled\_wall\_height} - 0.6\text{ mm}$ so letters never breach the top or bottom edges.
+  - Because the boolean operation happens in the unscaled base coordinate space before uniform scaling by $s$, physical height scales proportionally as $\min(10.0 \times s,\, 11.80 \times s - 0.6)\text{ mm}$ (~84.7% of the base band across small and large breeds) and physical normal cut depth scales as $\min(2.0,\, \max(1.0,\, 1.0 \times s))\text{ mm}$, both divided by $s$ before subtracting (`eff_depth = phys_depth / s`).
+  - Long 16–30 character inscriptions still auto-scale proportionally to stay within the `150°` front arc at every scale factor.
 
 ### 2.5 Fast Browser Preview vs. Full-Resolution Export
 - **Base Preview:** Uses `Base._preview_shape()`, a 360-segment revolved manifold built from downsampled $r(z)$ ($0.05\text{ mm}$ step) with an inner radius of $29.85\text{ mm}$, avoiding boolean cuts on the 3.68M-triangle screw threads during preview.

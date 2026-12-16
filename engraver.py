@@ -60,8 +60,9 @@ SCOTTISH_FOLD_STL = WORKSPACE_DIR / "Scottish_Fold_Complete_Blank.stl"
 LID_STL = WORKSPACE_DIR / "Scottish_Fold_Lid.stl"
 FONT_FILE = Path(r"C:\Windows\Fonts\arial.ttf")
 
-CAP_HEIGHT = 10.0          # mm, max height of letters (standard capital 'H' height = 10 mm)
-DEPTH = 1.0                # mm, cut depth measured along the surface normal
+CAP_HEIGHT = 10.0          # mm, reference letter cap height at 1.0x scale (~84.7% of base wall)
+DEPTH = 1.0                # mm, reference & minimum physical normal cut depth
+MAX_DEPTH = 2.0            # mm, max physical normal cut depth on large urns (crisp print shadow)
 MAX_CHARS = 30
 MAX_FRONT_ARC_RAD = math.radians(150.0)  # keep curved inscriptions centered on front face
 OVERSHOOT = 1.0            # mm the cutter sticks out beyond the wall (clean cut)
@@ -654,11 +655,12 @@ def _text_polygons(text: str, target_cap_height: float = CAP_HEIGHT, max_width: 
 
 def build_cutter(text: str, base: Base, front_angle: float = FRONT_ANGLE, scale_factor: float = 1.0) -> m3d.Manifold:
     """Build surface-normal-warped 3D text cutter in unscaled Base coordinate frame."""
-    max_phys_h = min(CAP_HEIGHT, base.orig_height * scale_factor - 2.0 * EDGE_MARGIN)
+    max_phys_h = min(CAP_HEIGHT * scale_factor, base.orig_height * scale_factor - 2.0 * EDGE_MARGIN)
     if max_phys_h <= 1.0:
         raise EngraveError("Scaled base is too small for engraving.")
 
-    eff_depth, eff_margin = DEPTH / scale_factor, EDGE_MARGIN / scale_factor
+    phys_depth = min(MAX_DEPTH, max(DEPTH, DEPTH * scale_factor))
+    eff_depth, eff_margin = phys_depth / scale_factor, EDGE_MARGIN / scale_factor
     polys = _text_polygons(text, max_phys_h / scale_factor, max_width=MAX_FRONT_ARC_RAD * base.r_outer)
     allp = np.vstack(polys)
     eff_span_y = float(allp[:, 1].max() - allp[:, 1].min())
@@ -669,7 +671,7 @@ def build_cutter(text: str, base: Base, front_angle: float = FRONT_ANGLE, scale_
     if (allp[:, 0].max() - allp[:, 0].min()) / base.r_outer > MAX_FRONT_ARC_RAD + 1e-3:
         raise EngraveError("Text is too wide to fit around the base.")
 
-    refine_len = min(REFINE_LEN / scale_factor, max(0.15, eff_span_y * 0.12))
+    refine_len = max(0.12, min(REFINE_LEN / scale_factor, max(0.15, eff_span_y * 0.12)))
     solid = m3d.CrossSection(polys, m3d.FillRule.NonZero).extrude(eff_depth + OVERSHOOT / scale_factor).refine_to_length(refine_len)
     radius_outer = base.r_outer
 

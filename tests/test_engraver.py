@@ -298,6 +298,37 @@ class TestEngraverMultiModelAndLid(unittest.TestCase):
             self.assertEqual(clean_3mf, long_text)
             self.assertTrue(data_3mf.startswith(b"PK\x03\x04"))
 
+    def test_proportional_text_height_and_capped_depth_on_large_urns(self) -> None:
+        self.assertEqual(engraver.MAX_DEPTH, 2.0)
+        b = self.synth_base
+        depths: dict[float, float] = {}
+        heights: dict[float, float] = {}
+        for sc, exp_depth in ((0.75, 1.00), (1.44, 1.44), (2.14, 2.00), (2.80, 2.00)):
+            max_phys_h = min(engraver.CAP_HEIGHT * sc, b.orig_height * sc - 2.0 * engraver.EDGE_MARGIN)
+            polys = engraver._text_polygons("Stanley", max_phys_h / sc, max_width=engraver.MAX_FRONT_ARC_RAD * b.r_outer)
+            poly_pts = np.vstack(polys) * sc
+            heights[sc] = float(poly_pts[:, 1].max() - poly_pts[:, 1].min())
+
+            cutter = engraver.build_cutter("Stanley", b, front_angle=0.0, scale_factor=sc)
+            verts = cutter.to_mesh().vert_properties[:, :3] * sc
+            mid_band = np.abs(verts[:, 2]) <= 1.0 * sc
+            self.assertTrue(np.any(mid_band))
+            radii = np.hypot(verts[mid_band, 0], verts[mid_band, 1])
+            depths[sc] = float(b.r_outer * sc - radii.min())
+            self.assertAlmostEqual(depths[sc], exp_depth, delta=0.08)
+
+        self.assertAlmostEqual(heights[0.75], 7.50, delta=0.1)
+        self.assertAlmostEqual(heights[1.44], 14.40, delta=0.1)
+        self.assertAlmostEqual(heights[2.14], 21.40, delta=0.15)
+        self.assertAlmostEqual(heights[2.14] / heights[0.75], 2.14 / 0.75, delta=0.02)
+        self.assertAlmostEqual(heights[1.44] / heights[0.75], 1.44 / 0.75, delta=0.02)
+
+        with mock.patch.object(engraver, "get_base", return_value=b):
+            clean_big, data_big, sz_big = engraver.engrave_bambu_3mf("Stanley", model="siamese", weight_kg=65.0)
+            self.assertEqual(clean_big, "Stanley")
+            self.assertGreater(sz_big["scale"], 2.2)
+            self.assertTrue(data_big.startswith(b"PK\x03\x04"))
+
 
 class TestEngraverServerAPI(unittest.TestCase):
     @classmethod
