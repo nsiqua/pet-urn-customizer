@@ -49,13 +49,21 @@ class _FakeHttpResponse:
 class TestCommissionTiers(unittest.TestCase):
     def test_commission_tier_boundaries(self) -> None:
         cases = [
-            (1.0, 3.20, 320, "Up to 6 kg"),
-            (6.0, 3.20, 320, "Up to 6 kg"),
-            (6.1, 4.30, 430, "6–10 kg"),
-            (9.5, 4.30, 430, "6–10 kg"),
-            (10.0, 4.30, 430, "6–10 kg"),
-            (10.1, 6.00, 600, "Above 10 kg"),
-            (75.0, 6.00, 600, "Above 10 kg"),
+            (1.0, 3.22, 322, "Up to 6 kg"),
+            (6.0, 3.22, 322, "Up to 6 kg"),
+            (6.1, 4.29, 429, "6–10 kg"),
+            (9.5, 4.29, 429, "6–10 kg"),
+            (10.0, 4.29, 429, "6–10 kg"),
+            (10.1, 5.49, 549, "10–15 kg"),
+            (15.0, 5.49, 549, "10–15 kg"),
+            (15.1, 6.99, 699, "15–25 kg"),
+            (25.0, 6.99, 699, "15–25 kg"),
+            (25.1, 8.99, 899, "25–35 kg"),
+            (35.0, 8.99, 899, "25–35 kg"),
+            (35.1, 11.49, 1149, "35–50 kg"),
+            (50.0, 11.49, 1149, "35–50 kg"),
+            (50.1, 13.99, 1399, "Above 50 kg"),
+            (75.0, 13.99, 1399, "Above 50 kg"),
         ]
         for weight_kg, exp_eur, exp_cents, exp_label in cases:
             with self.subTest(weight_kg=weight_kg):
@@ -189,7 +197,7 @@ class TestModeControlAndStripePaywall(unittest.TestCase):
         form = captured["form"]
         self.assertEqual(form["mode"], ["payment"])
         self.assertEqual(form["line_items[0][price_data][currency]"], ["eur"])
-        self.assertEqual(form["line_items[0][price_data][unit_amount]"], ["430"])
+        self.assertEqual(form["line_items[0][price_data][unit_amount]"], ["429"])
         self.assertEqual(form["metadata[model]"], ["dachshund"])
         self.assertEqual(form["metadata[weight_kg]"], ["9.50"])
         self.assertEqual(form["metadata[text]"], ["Oscar"])
@@ -198,7 +206,7 @@ class TestModeControlAndStripePaywall(unittest.TestCase):
         self.assertEqual(form["success_url"], ["http://127.0.0.1:8000/?stripe_session_id={CHECKOUT_SESSION_ID}"])
         self.assertEqual(form["cancel_url"], ["http://127.0.0.1:8000/?stripe_cancelled=1"])
         self.assertEqual(res["sessionId"], "cs_test_a1B2c3D4")
-        self.assertEqual(res["amountEur"], 4.30)
+        self.assertEqual(res["amountEur"], 4.29)
 
     def test_verify_and_record_paid_session_enforces_exact_order_and_idempotency(self) -> None:
         mgr = licensing.LicenseManager(
@@ -213,7 +221,7 @@ class TestModeControlAndStripePaywall(unittest.TestCase):
             "status": "complete",
             "payment_status": "paid",
             "currency": "eur",
-            "amount_total": 430,
+            "amount_total": 429,
             "metadata": {
                 "order_hash": order_hash,
                 "model": "dachshund",
@@ -230,7 +238,7 @@ class TestModeControlAndStripePaywall(unittest.TestCase):
         with mock.patch("urllib.request.urlopen", side_effect=_fake_urlopen):
             verified = mgr.verify_paid_session_for_order("cs_test_PaidSession999", "dachshund", 9.5, "Oscar")
             self.assertTrue(verified["paid"])
-            self.assertEqual(verified["amountCents"], 430)
+            self.assertEqual(verified["amountCents"], 429)
             # Second verification of exact same order uses cached local receipt
             verified2 = mgr.verify_paid_session_for_order("cs_test_PaidSession999", "dachshund", 9.5, "Oscar")
             self.assertTrue(verified2["paid"])
@@ -257,7 +265,7 @@ class TestModeControlAndStripePaywall(unittest.TestCase):
                 "status": "open",
                 "payment_status": "unpaid",
                 "currency": "eur",
-                "amount_total": 600,
+                "amount_total": 549,
                 "metadata": {"order_hash": order_hash},
             }),
         ):
@@ -271,7 +279,7 @@ class TestModeControlAndStripePaywall(unittest.TestCase):
                 "status": "complete",
                 "payment_status": "paid",
                 "currency": "eur",
-                "amount_total": 320,
+                "amount_total": 322,
                 "metadata": {"order_hash": order_hash},
             }),
         ):
@@ -301,7 +309,7 @@ class TestModeControlAndStripePaywall(unittest.TestCase):
             "status": "complete",
             "payment_status": "paid",
             "currency": "eur",
-            "amount_total": 320,
+            "amount_total": 322,
             "created": now - 120,
             "metadata": {
                 "order_hash": o_hash,
@@ -346,7 +354,7 @@ class TestModeControlAndStripePaywall(unittest.TestCase):
             "status": "complete",
             "payment_status": "paid",
             "currency": "eur",
-            "amount_total": 320,
+            "amount_total": 322,
             "created": now - 86401,
             "metadata": {"order_hash": o_hash},
         })
@@ -364,7 +372,7 @@ class TestModeControlAndStripePaywall(unittest.TestCase):
             "status": "complete",
             "payment_status": "paid",
             "currency": "eur",
-            "amount_total": 320,
+            "amount_total": 322,
             "created": now,
             "metadata": {"model": "dachshund", "weight_kg": "6.00", "text": "NoHash"},
         })
@@ -372,6 +380,88 @@ class TestModeControlAndStripePaywall(unittest.TestCase):
             nh = mgr_restarted.fetch_checkout_session_status("cs_test_NoHash1")
             self.assertTrue(nh["paid"])
             self.assertIsNone(mgr_restarted.find_reusable_paid_session("dachshund", 6.0, "NoHash"))
+
+    def test_temporary_poodle_25kg_override_and_legacy_config_auto_upgrade(self) -> None:
+        poodle_25 = licensing.compute_commission_eur(25.0, model="poodle")
+        self.assertEqual(poodle_25["amountCents"], 576)
+        self.assertAlmostEqual(poodle_25["amountEur"], 5.76, places=2)
+        poodle_23 = licensing.compute_commission_eur(23.0, model="poodle")
+        self.assertEqual(poodle_23["amountCents"], 576)
+        self.assertEqual(licensing.compute_commission_eur(15.0, model="poodle")["amountCents"], 549)
+        self.assertEqual(licensing.compute_commission_eur(25.1, model="poodle")["amountCents"], 899)
+        self.assertEqual(licensing.compute_commission_eur(25.0, model="labrador")["amountCents"], 699)
+
+        # Write a legacy 3-tier stripe_config.json (3.20 / 4.30 / 6.00) and verify LicenseManager upgrades it
+        self.stripe_cfg.write_text(
+            json.dumps({
+                "stripe_api_key": FAKE_RK_TEST,
+                "currency": "eur",
+                "tiers": [
+                    {"max_kg": 6.0, "amount_eur": 3.20, "label": "Up to 6 kg"},
+                    {"max_kg": 10.0, "amount_eur": 4.30, "label": "6-10 kg"},
+                    {"max_kg": None, "amount_eur": 6.00, "label": "Above 10 kg"},
+                ],
+            }),
+            encoding="utf-8",
+        )
+        mgr = licensing.LicenseManager(
+            workspace_dir=self.root,
+            stripe_config_path=self.stripe_cfg,
+            master_key_path=self.master_key,
+            paid_sessions_path=self.paid_file,
+        )
+        summary = mgr.status_summary()
+        self.assertEqual(len(summary["commissionTiers"]), 7)
+        self.assertEqual(mgr.commission_for_weight(25.0, model="labrador")["amountCents"], 699)
+        self.assertEqual(mgr.commission_for_weight(25.0, model="poodle")["amountCents"], 576)
+
+        captured_forms: list[dict[str, list[str]]] = []
+
+        def _fake_urlopen(req, timeout=15):
+            captured_forms.append(urllib.parse.parse_qs(req.data.decode("utf-8")))
+            return _FakeHttpResponse(200, {
+                "id": f"cs_test_Ord{len(captured_forms)}",
+                "url": f"https://checkout.stripe.com/c/pay/cs_test_Ord{len(captured_forms)}",
+            })
+
+        with mock.patch("urllib.request.urlopen", side_effect=_fake_urlopen):
+            res_poodle = mgr.create_checkout_session("poodle", "Poodle Dog Urn", 25.0, "Bella", "http://127.0.0.1:8000")
+            res_lab = mgr.create_checkout_session("labrador", "Labrador Dog Urn", 25.0, "Rex", "http://127.0.0.1:8000")
+
+        self.assertEqual(captured_forms[0]["line_items[0][price_data][unit_amount]"], ["576"])
+        self.assertEqual(res_poodle["amountCents"], 576)
+        self.assertEqual(captured_forms[1]["line_items[0][price_data][unit_amount]"], ["699"])
+        self.assertEqual(res_lab["amountCents"], 699)
+
+        poodle_hash = licensing.compute_order_hash("poodle", 25.0, "Bella")
+        with mock.patch(
+            "urllib.request.urlopen",
+            return_value=_FakeHttpResponse(200, {
+                "id": "cs_test_Poodle576",
+                "status": "complete",
+                "payment_status": "paid",
+                "currency": "eur",
+                "amount_total": 576,
+                "metadata": {"order_hash": poodle_hash, "model": "poodle", "weight_kg": "25.00", "text": "Bella"},
+            }),
+        ):
+            ok = mgr.verify_paid_session_for_order("cs_test_Poodle576", "poodle", 25.0, "Bella")
+            self.assertTrue(ok["paid"])
+            self.assertEqual(ok["amountCents"], 576)
+
+        with mock.patch(
+            "urllib.request.urlopen",
+            return_value=_FakeHttpResponse(200, {
+                "id": "cs_test_PoodleShort",
+                "status": "complete",
+                "payment_status": "paid",
+                "currency": "eur",
+                "amount_total": 575,
+                "metadata": {"order_hash": poodle_hash, "model": "poodle", "weight_kg": "25.00", "text": "Bella"},
+            }),
+        ):
+            with self.assertRaises(licensing.LicenseError):
+                mgr.verify_paid_session_for_order("cs_test_PoodleShort", "poodle", 25.0, "Bella")
 
 
 class TestServerPaywallAnd3mfAPI(unittest.TestCase):
@@ -488,7 +578,7 @@ class TestServerPaywallAnd3mfAPI(unittest.TestCase):
                 "status": "complete",
                 "payment_status": "paid",
                 "currency": "eur",
-                "amount_total": 430,
+                "amount_total": 429,
                 "metadata": {"order_hash": o_hash, "model": "dachshund", "weight_kg": "9.50", "text": "Max"},
             })
             with mock.patch("urllib.request.urlopen", side_effect=[stripe_create_resp, stripe_get_resp, stripe_get_resp]):
@@ -496,7 +586,7 @@ class TestServerPaywallAnd3mfAPI(unittest.TestCase):
                 self.assertEqual(c_co, 200)
                 co_data = json.loads(b_co)
                 self.assertEqual(co_data["sessionId"], "cs_test_Http123")
-                self.assertEqual(co_data["amountEur"], 4.3)
+                self.assertEqual(co_data["amountEur"], 4.29)
 
                 c_st, _, b_st = self._req("GET", "/api/checkout/session?session_id=cs_test_Http123")
                 self.assertEqual(c_st, 200)
@@ -580,7 +670,7 @@ class TestServerPaywallAnd3mfAPI(unittest.TestCase):
                 _FakeHttpResponse(200, {"id": "cs_test_ReuseHttp1", "url": "https://checkout.stripe.com/c/pay/cs_test_ReuseHttp1"}),
                 _FakeHttpResponse(200, {
                     "id": "cs_test_ReuseHttp1", "status": "complete", "payment_status": "paid",
-                    "currency": "eur", "amount_total": 320, "created": now,
+                    "currency": "eur", "amount_total": 322, "created": now,
                     "metadata": {"order_hash": o_hash, "model": "dachshund", "weight_kg": "6.00", "text": "Norris 2022-2026"},
                 }),
             ]):

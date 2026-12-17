@@ -2,8 +2,12 @@
   "stripe_api_key": "PASTE_YOUR_STRIPE_RESTRICTED_KEY_HERE",
   "currency": "eur",
   "tiers": [
-    {"max_kg": 6.0, "amount_eur": 3.20, "label": "Up to 6 kg"},
-    {"max_kg": 10.0, "amount_eur": 4.30, "label": "6-10 kg"},
-    {"max_kg": null, "amount_eur": 6.00, "label": "Above 10 kg"}
+    {"max_kg": 6.0, "amount_eur": 3.22, "label": "Up to 6 kg"},
+    {"max_kg": 10.0, "amount_eur": 4.29, "label": "6-10 kg"},
+    {"max_kg": 15.0, "amount_eur": 5.49, "label": "10-15 kg"},
+    {"max_kg": 25.0, "amount_eur": 6.99, "label": "15-25 kg"},
+    {"max_kg": 35.0, "amount_eur": 8.99, "label": "25-35 kg"},
+    {"max_kg": 50.0, "amount_eur": 11.49, "label": "35-50 kg"},
+    {"max_kg": null, "amount_eur": 13.99, "label": "Above 50 kg"}
   ]
 }

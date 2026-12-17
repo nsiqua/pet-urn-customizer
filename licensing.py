@@ -16,10 +16,19 @@ from typing import Any
 
 WORKSPACE_DIR = Path(__file__).resolve().parent
 DEFAULT_TIERS: list[dict[str, Any]] = [
-    {"max_kg": 6.0, "amount_eur": 3.20, "label": "Up to 6 kg"},
-    {"max_kg": 10.0, "amount_eur": 4.30, "label": "6–10 kg"},
-    {"max_kg": None, "amount_eur": 6.00, "label": "Above 10 kg"},
+    {"max_kg": 6.0, "amount_eur": 3.22, "label": "Up to 6 kg"},
+    {"max_kg": 10.0, "amount_eur": 4.29, "label": "6–10 kg"},
+    {"max_kg": 15.0, "amount_eur": 5.49, "label": "10–15 kg"},
+    {"max_kg": 25.0, "amount_eur": 6.99, "label": "15–25 kg"},
+    {"max_kg": 35.0, "amount_eur": 8.99, "label": "25–35 kg"},
+    {"max_kg": 50.0, "amount_eur": 11.49, "label": "35–50 kg"},
+    {"max_kg": None, "amount_eur": 13.99, "label": "Above 50 kg"},
 ]
+# Temporary one-off override for pre-update Etsy sale (remove after Licensee completes the 25 kg Poodle order)
+TEMPORARY_MODEL_OVERRIDES: list[dict[str, Any]] = [
+    {"model": "poodle", "min_kg": 15.01, "max_kg": 25.0, "amount_eur": 5.76, "label": "15–25 kg (Temp Poodle Promo)"},
+]
+_TIER_PROBE_WEIGHTS: tuple[float, ...] = (1.0, 6.0, 10.0, 15.0, 25.0, 35.0, 50.0, 65.0)
 _VALID_KEY_PREFIXES = ("rk_live_", "rk_test_")
 _SESSION_ID_RE = re.compile(r"^cs_(?:test|live)_[A-Za-z0-9]+$")
 _MAX_PENDING_ORDERS = 256
@@ -30,16 +39,28 @@ class LicenseError(ValueError):
     """Raised when licensing configuration or Stripe payment verification fails."""
 
 
-def compute_commission_eur(weight_kg: float, tiers: list[dict[str, Any]] | None = None) -> dict[str, Any]:
-    """Return EUR commission amount, integer cents, currency, and tier label for `weight_kg`."""
+def compute_commission_eur(
+    weight_kg: float,
+    tiers: list[dict[str, Any]] | None = None,
+    model: str | None = None,
+) -> dict[str, Any]:
+    """Return EUR commission amount, integer cents, currency, and tier label for `(weight_kg, model)`."""
     w = round(float(weight_kg), 2)
-    active_tiers = tiers or DEFAULT_TIERS
-    chosen = active_tiers[-1]
-    for tier in active_tiers:
-        limit = tier.get("max_kg")
-        if limit is None or w <= float(limit) + 1e-9:
-            chosen = tier
-            break
+    model_norm = re.sub(r"[^a-z0-9]+", "_", str(model or "").lower()).strip("_")
+    chosen: dict[str, Any] | None = None
+    if model_norm:
+        for ov in TEMPORARY_MODEL_OVERRIDES:
+            if model_norm == ov["model"] and (float(ov["min_kg"]) - 1e-9) <= w <= (float(ov["max_kg"]) + 1e-9):
+                chosen = ov
+                break
+    if chosen is None:
+        active_tiers = tiers or DEFAULT_TIERS
+        chosen = active_tiers[-1]
+        for tier in active_tiers:
+            limit = tier.get("max_kg")
+            if limit is None or w <= float(limit) + 1e-9:
+                chosen = tier
+                break
     eur = round(float(chosen["amount_eur"]), 2)
     return {
         "amountEur": eur,
@@ -150,15 +171,29 @@ class LicenseManager:
             )
         return key, cfg
 
-    def commission_for_weight(self, weight_kg: float) -> dict[str, Any]:
+    @staticmethod
+    def _resolve_effective_tiers(cfg: dict[str, Any]) -> list[dict[str, Any]]:
+        """Auto-upgrade legacy or under-priced `stripe_config.json` tiers to `DEFAULT_TIERS`."""
+        raw = cfg.get("tiers")
+        if not isinstance(raw, list) or not raw:
+            return [dict(t) for t in DEFAULT_TIERS]
+        try:
+            for probe_w in _TIER_PROBE_WEIGHTS:
+                if compute_commission_eur(probe_w, raw)["amountCents"] < compute_commission_eur(probe_w, DEFAULT_TIERS)["amountCents"]:
+                    return [dict(t) for t in DEFAULT_TIERS]
+        except (TypeError, ValueError, KeyError, AttributeError):
+            return [dict(t) for t in DEFAULT_TIERS]
+        return raw
+
+    def commission_for_weight(self, weight_kg: float, model: str | None = None) -> dict[str, Any]:
         cfg = self._load_stripe_config()
-        tiers = cfg.get("tiers") if isinstance(cfg.get("tiers"), list) else DEFAULT_TIERS
-        return compute_commission_eur(weight_kg, tiers)
+        tiers = self._resolve_effective_tiers(cfg)
+        return compute_commission_eur(weight_kg, tiers, model=model)
 
     def status_summary(self) -> dict[str, Any]:
         cfg = self._load_stripe_config()
         key = str(cfg.get("stripe_api_key", "")).strip()
-        tiers = cfg.get("tiers") if isinstance(cfg.get("tiers"), list) else DEFAULT_TIERS
+        tiers = self._resolve_effective_tiers(cfg)
         return {
             "appMode": self.app_mode,
             "isMasterHost": self._has_master_key(),
@@ -166,6 +201,7 @@ class LicenseManager:
             "stripeTestMode": key.startswith("rk_test_"),
             "currency": "eur",
             "commissionTiers": tiers,
+            "commissionOverrides": [dict(ov) for ov in TEMPORARY_MODEL_OVERRIDES],
             "activePaidOrders": self.active_paid_orders(),
         }
 
@@ -226,8 +262,8 @@ class LicenseManager:
     ) -> dict[str, Any]:
         """Create a Stripe Hosted Checkout Session for the exact EUR commission & order."""
         key, cfg = self._require_stripe_key()
-        tiers = cfg.get("tiers") if isinstance(cfg.get("tiers"), list) else DEFAULT_TIERS
-        comm = compute_commission_eur(weight_kg, tiers)
+        tiers = self._resolve_effective_tiers(cfg)
+        comm = compute_commission_eur(weight_kg, tiers, model=model)
         order_hash = compute_order_hash(model, weight_kg, clean_text)
         origin = origin_url.rstrip("/")
 
@@ -314,8 +350,8 @@ class LicenseManager:
         if paid and model and text and currency == "eur":
             expected_hash = compute_order_hash(model, weight_kg, text)
             meta_hash = str(meta.get("order_hash") or "")
-            comm_cents = int(self.commission_for_weight(weight_kg)["amountCents"])
-            floor_cents = int(compute_commission_eur(weight_kg, DEFAULT_TIERS)["amountCents"])
+            comm_cents = int(self.commission_for_weight(weight_kg, model=model)["amountCents"])
+            floor_cents = int(compute_commission_eur(weight_kg, DEFAULT_TIERS, model=model)["amountCents"])
             req_cents = max(comm_cents, floor_cents)
             if meta_hash and hmac.compare_digest(meta_hash, expected_hash) and amt_cents >= req_cents:
                 with self._lock:
@@ -383,8 +419,8 @@ class LicenseManager:
 
     def find_reusable_paid_session(self, model: str, weight_kg: float, clean_text: str) -> dict[str, Any] | None:
         """Return an active (<24h) paid receipt for `(model, weight_kg, clean_text)`, reconciling pending checkouts."""
-        comm = self.commission_for_weight(weight_kg)
-        floor_comm = compute_commission_eur(weight_kg, DEFAULT_TIERS)
+        comm = self.commission_for_weight(weight_kg, model=model)
+        floor_comm = compute_commission_eur(weight_kg, DEFAULT_TIERS, model=model)
         required_cents = max(int(comm["amountCents"]), int(floor_comm["amountCents"]))
         expected_hash = compute_order_hash(model, weight_kg, clean_text)
         now_ts = int(time.time())
@@ -431,8 +467,8 @@ class LicenseManager:
         if not _SESSION_ID_RE.match(sid):
             raise LicenseError("Payment required before downloading. Click Pay & Download 3MF.")
 
-        comm = self.commission_for_weight(weight_kg)
-        floor_comm = compute_commission_eur(weight_kg, DEFAULT_TIERS)
+        comm = self.commission_for_weight(weight_kg, model=model)
+        floor_comm = compute_commission_eur(weight_kg, DEFAULT_TIERS, model=model)
         required_cents = max(int(comm["amountCents"]), int(floor_comm["amountCents"]))
         required_eur = round(required_cents / 100.0, 2)
         expected_hash = compute_order_hash(model, weight_kg, clean_text)

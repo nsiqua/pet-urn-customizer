@@ -161,7 +161,7 @@
       </div>
       <div class="cap-card">
         <div class="cap-label" id="secondLabel">Commission (EUR)</div>
-        <div class="cap-num" id="secondReadout">€3.20 · Up to 6 kg</div>
+        <div class="cap-num" id="secondReadout">€3.22 · Up to 6 kg</div>
       </div>
     </div>
     <div class="cap-dims" id="dimsReadout">Urn: Ø 74.6 × 109.0 mm · Lid: Ø 48.5 × 6.6 mm</div>
@@ -234,9 +234,16 @@ let isMasterHost = false;
 let stripeConfigured = false;
 let stripeTestMode = false;
 let commissionTiers = [
-  { max_kg: 6.0, amount_eur: 3.20, label: "Up to 6 kg" },
-  { max_kg: 10.0, amount_eur: 4.30, label: "6–10 kg" },
-  { max_kg: null, amount_eur: 6.00, label: "Above 10 kg" },
+  { max_kg: 6.0, amount_eur: 3.22, label: "Up to 6 kg" },
+  { max_kg: 10.0, amount_eur: 4.29, label: "6–10 kg" },
+  { max_kg: 15.0, amount_eur: 5.49, label: "10–15 kg" },
+  { max_kg: 25.0, amount_eur: 6.99, label: "15–25 kg" },
+  { max_kg: 35.0, amount_eur: 8.99, label: "25–35 kg" },
+  { max_kg: 50.0, amount_eur: 11.49, label: "35–50 kg" },
+  { max_kg: null, amount_eur: 13.99, label: "Above 50 kg" },
+];
+let commissionOverrides = [
+  { model: "poodle", min_kg: 15.01, max_kg: 25.0, amount_eur: 5.76, label: "15–25 kg (Temp Poodle Promo)" },
 ];
 const ML_PER_FL_OZ = 29.5735;
 const RECEIPTS_KEY = "paidUrnReceiptsV1";
@@ -281,10 +288,18 @@ function getMatchingPaidSessionId() {
 }
 function hasMatchingPaidOrder() { return Boolean(getMatchingPaidSessionId()); }
 
-function computeCommissionEur(weightKg) {
+function computeCommissionEur(weightKg, model = "") {
   const w = Math.round(Number(weightKg) * 100) / 100;
+  const mNorm = String(model || "").toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "");
+  if (mNorm && Array.isArray(commissionOverrides)) {
+    for (const ov of commissionOverrides) {
+      if (ov && mNorm === ov.model && w >= Number(ov.min_kg) - 1e-9 && w <= Number(ov.max_kg) + 1e-9) {
+        return { amountEur: Number(ov.amount_eur), tierLabel: String(ov.label) };
+      }
+    }
+  }
   const tiers = Array.isArray(commissionTiers) && commissionTiers.length ? commissionTiers : [];
-  let chosen = tiers[tiers.length - 1] || { amount_eur: 6.00, label: "Above 10 kg" };
+  let chosen = tiers[tiers.length - 1] || { amount_eur: 13.99, label: "Above 50 kg" };
   for (const t of tiers) {
     if (t.max_kg == null || w <= Number(t.max_kg) + 1e-9) {
       chosen = t;
@@ -350,7 +365,7 @@ function updateSliderReadout(syncInput = false) {
     secondReadout.textContent = `${(scale * 100).toFixed(1)}% scale`;
     downloadBothBtn.textContent = "Download Model and Lid (.3mf)";
   } else {
-    const comm = computeCommissionEur(wKg);
+    const comm = computeCommissionEur(wKg, model);
     secondLabel.textContent = "Commission (EUR)";
     secondReadout.textContent = `€${comm.amountEur.toFixed(2)} · ${comm.tierLabel}`;
     downloadBothBtn.textContent = hasMatchingPaidOrder()
@@ -829,7 +844,7 @@ async function handleDownloadClick() {
   const text = input.value.trim();
   const model = modelSelect.value;
   const weightKg = parseFloat(weightSlider.value);
-  const comm = computeCommissionEur(weightKg);
+  const comm = computeCommissionEur(weightKg, model);
   if (!text) {
     setStatus("Please enter some text.", "err");
     return;
@@ -924,6 +939,7 @@ function syncModelsFromStatus(s, isInitial = false) {
   stripeConfigured = Boolean(s.stripeConfigured);
   stripeTestMode = Boolean(s.stripeTestMode);
   if (Array.isArray(s.commissionTiers) && s.commissionTiers.length) commissionTiers = s.commissionTiers;
+  if (Array.isArray(s.commissionOverrides)) commissionOverrides = s.commissionOverrides;
   syncReceiptsFromStatus(s.activePaidOrders);
   updateModeBarUI();
 
