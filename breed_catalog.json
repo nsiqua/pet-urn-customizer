@@ -237,6 +237,24 @@
       "size_bytes": 117035011
     },
     {
+      "id": "french_bulldog",
+      "label": "French Bulldog Dog Urn (Complete)",
+      "category": "dog",
+      "origCapacityMl": 170.0,
+      "origDiamMm": 107.8,
+      "origHeightMm": 125.16,
+      "lidOrigDiamMm": 64.61,
+      "lidOrigHeightMm": 8.78,
+      "typicalWeightKg": 10.5,
+      "files": [
+        "French_Bulldog_Complete_Blank.stl",
+        "French_Bulldog_Lid.stl"
+      ],
+      "asset_url": "https://github.com/nsiqua/pet-urn-customizer/releases/download/models-v1/french_bulldog.zip",
+      "sha256": "edbda24e11c5f53116445257471b5aef029ea9e32d6d0cf17b5eaa18d399287b",
+      "size_bytes": 104704560
+    },
+    {
       "id": "german_shepherd",
       "label": "German Shepherd Dog Urn (Complete)",
       "category": "dog",
