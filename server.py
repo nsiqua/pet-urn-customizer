@@ -286,6 +286,8 @@ def _parse_engrave_request(
 
 
 class Handler(BaseHTTPRequestHandler):
+    _supports_model_delete_native = True
+
     def _send(self, code: int, body: bytes, ctype: str, extra: dict[str, str] | None = None) -> None:
         self.send_response(code)
         self.send_header("Content-Type", ctype)
@@ -392,30 +394,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._error(500, "Internal server error while switching mode.")
 
         if path == "/api/models/delete":
-            if not (lic.is_master_host and lic.app_mode == "master"):
-                return self._error(403, "Removing models is only allowed in Master mode.")
-            try:
-                payload = _read_json_object(self.headers, self.rfile)
-                model_id = payload.get("model", "")
-                if not isinstance(model_id, str):
-                    raise eng.EngraveError("Field 'model' must be a string.")
-                base_obj = eng._base
-                if base_obj is None:
-                    return self._error(503, "Models are still loading.")
-                result = eng._catalog_mod.delete_model_files(base_obj, model_id)
-                snap = base_obj.get_status_snapshot()
-                return self._send(
-                    200,
-                    json.dumps({**result, "models": snap["models"]}).encode("utf-8"),
-                    "application/json",
-                    {"Cache-Control": "no-store"},
-                )
-            except FileNotFoundError as exc:
-                return self._error(404, str(exc))
-            except (ValueError, eng.EngraveError) as exc:
-                return self._error(400, str(exc))
-            except OSError as exc:
-                return self._error(500, _record_server_error("delete_model", exc))
+            return eng._catalog_mod.handle_delete_model_post(self, sys.modules[__name__], eng, lic)
 
         if path == "/api/checkout/create":
             try:

@@ -1,7 +1,10 @@
 """Dynamic `<Breed>_Complete_Blank.stl` & `<Breed>_Lid.stl` catalog discovery for Pet Urn Customizer."""
 from __future__ import annotations
 
+import json
 import re
+import sys
+import urllib.parse
 from pathlib import Path
 from typing import Any, TypedDict
 
@@ -55,6 +58,7 @@ class ModelSpec(TypedDict):
 class CatalogItem(TypedDict):
     id: str
     label: str
+    category: str
     available: bool
     origCapacityMl: float
     origDiamMm: float
@@ -142,6 +146,23 @@ def breed_slug_from_stem(raw_stem: str) -> str:
     if slug in ("domestic_shorthair", "domestic_shorthair_cat"):
         return "cat"
     return slug or "custom_urn"
+
+
+def classify_model_category(slug: str) -> str:
+    """Classify a model slug into `'base'`, `'cat'`, `'dog'`, or `'other'`."""
+    norm = re.sub(r"[^a-z0-9]+", "_", str(slug or "").lower()).strip("_")
+    if norm == "base":
+        return "base"
+    parts = set(norm.split("_"))
+    if norm in KNOWN_CAT_SLUGS or "cat" in parts:
+        return "cat"
+    if norm in KNOWN_DOG_SLUGS or "dog" in parts:
+        return "dog"
+    if any(len(k) >= 4 and k != "cat" and norm.startswith(f"{k}_") for k in KNOWN_CAT_SLUGS):
+        return "cat"
+    if any(len(k) >= 4 and norm.startswith(f"{k}_") for k in KNOWN_DOG_SLUGS):
+        return "dog"
+    return "other"
 
 
 def format_breed_label(raw_stem: str, slug: str) -> str:
@@ -388,6 +409,77 @@ def delete_model_files(base_obj: Any, model_id: str) -> dict[str, Any]:
         }
 
 
+def handle_delete_model_post(handler: Any, server_mod: Any, eng: Any, lic: Any) -> None:
+    """Handle `POST /api/models/delete` with strict Master-only authorization."""
+    if not (lic.is_master_host and lic.app_mode == "master"):
+        return handler._error(403, "Removing models is only allowed in Master mode.")
+    try:
+        payload = server_mod._read_json_object(handler.headers, handler.rfile)
+        model_id = payload.get("model", "")
+        if not isinstance(model_id, str):
+            raise eng.EngraveError("Field 'model' must be a string.")
+        base_obj = eng._base
+        if base_obj is None:
+            return handler._error(503, "Models are still loading.")
+        result = delete_model_files(base_obj, model_id)
+        snap = base_obj.get_status_snapshot()
+        return handler._send(
+            200,
+            json.dumps({**result, "models": snap["models"]}).encode("utf-8"),
+            "application/json",
+            {"Cache-Control": "no-store"},
+        )
+    except FileNotFoundError as exc:
+        return handler._error(404, str(exc))
+    except (ValueError, eng.EngraveError) as exc:
+        return handler._error(400, str(exc))
+    except OSError as exc:
+        rec_fn = getattr(server_mod, "_record_server_error", None)
+        msg = rec_fn("delete_model", exc) if callable(rec_fn) else f"Internal error removing model: {exc}"
+        return handler._error(500, msg)
+
+
+def _hot_patch_running_server(modules: list[Any] | None = None) -> None:
+    """Hot-patch pre-existing `server.py` handlers on reload so `POST /api/models/delete` works without a restart."""
+    targets = (
+        modules
+        if modules is not None
+        else [m for name in ("__main__", "server") if (m := sys.modules.get(name)) is not None]
+    )
+    for mod in targets:
+        handler_cls = getattr(mod, "Handler", None)
+        if handler_cls is None or getattr(handler_cls, "_supports_model_delete_native", False):
+            continue
+        required = ("_is_valid_local_host", "_is_trusted_local_origin", "_read_json_object", "_current_engraver", "_license_mgr")
+        if not all(hasattr(mod, attr) for attr in required):
+            continue
+        orig_do_post = getattr(handler_cls, "_orig_unpatched_do_post", handler_cls.do_POST)
+        handler_cls._orig_unpatched_do_post = orig_do_post
+
+        def _patched_do_post(self: Any, _orig: Any = orig_do_post, _mod: Any = mod) -> None:
+            path = urllib.parse.urlsplit(getattr(self, "path", "")).path
+            if path == "/api/models/delete":
+                srv_port = self.server.server_address[1]
+                if not _mod._is_valid_local_host(self.headers, srv_port) or not _mod._is_trusted_local_origin(
+                    self.headers, srv_port
+                ):
+                    return self._error(403, "Forbidden cross-origin request.")
+                eng = _mod._current_engraver()
+                lic = _mod._license_mgr
+                cat_mod = getattr(eng, "_catalog_mod", None)
+                del_fn = getattr(cat_mod, "handle_delete_model_post", handle_delete_model_post)
+                return del_fn(self, _mod, eng, lic)
+            return _orig(self)
+
+        handler_cls.do_POST = _patched_do_post
+
+
+try:
+    _hot_patch_running_server()
+except Exception:
+    pass
+
+
 __all__ = [
     "BREED_TYPICAL_WEIGHTS_KG",
     "CatalogItem",
@@ -400,8 +492,10 @@ __all__ = [
     "SizingInfo",
     "breed_slug_from_stem",
     "build_builtin_specs",
+    "classify_model_category",
     "delete_model_files",
     "format_breed_label",
+    "handle_delete_model_post",
     "lookup_typical_weight_kg",
     "sync_discovered_specs",
 ]

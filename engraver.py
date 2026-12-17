@@ -40,7 +40,7 @@ _ENGR_INITIALIZED = True
 
 from catalog import (  # noqa: E402
     CatalogItem, CatModelData, LidData, ModelSpec, SizingInfo,
-    build_builtin_specs, lookup_typical_weight_kg, sync_discovered_specs,
+    build_builtin_specs, classify_model_category, lookup_typical_weight_kg, sync_discovered_specs,
 )
 from stl_io import (  # noqa: E402
     assemble_full_export_stl, assemble_preview_stl, build_fallback_lid_records,
@@ -588,7 +588,7 @@ class Base:
             else:
                 continue
             catalog.append({
-                "id": key, "label": spec["label"], "available": True,
+                "id": key, "label": spec["label"], "category": classify_model_category(key), "available": True,
                 "origCapacityMl": orig_cap, "origDiamMm": orig_d, "origHeightMm": orig_h,
                 "lidOrigDiamMm": round(lid["orig_diam_mm"], 2),
                 "lidOrigHeightMm": round(lid["orig_height_mm"], 2),

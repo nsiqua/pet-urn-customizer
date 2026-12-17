@@ -56,13 +56,26 @@
   .label-row label { margin-bottom:0; }
   .model-hint { display:none; font-size:11px; color:var(--muted); }
   .model-hint.visible { display:inline; }
+  .cat-tabs { display:flex; background:#0f1116; border:1px solid #2b303c; border-radius:8px; padding:3px; gap:3px; margin-bottom:7px; }
+  .cat-tab { flex:1; padding:6px 8px; font-size:12.5px; font-weight:600; border-radius:6px; background:transparent; color:var(--muted);
+             display:inline-flex; align-items:center; justify-content:center; gap:5px; transition:background .12s, color .12s; }
+  .cat-tab:hover:not(:disabled):not(.active) { background:#1b1f29; color:var(--text); }
+  .cat-tab.active { background:var(--accent); color:#fff; }
+  .cat-tab.cat-tab-base { flex:0 0 auto; padding:6px 11px; }
+  .cat-count { font-size:11px; opacity:.78; font-weight:500; }
   .model-dropdown { position:relative; }
   .model-select-btn { width:100%; padding:10px 12px; font-size:15px; font-weight:500; border-radius:8px; border:1px solid #3a3f4b;
                       background:#14161a; color:var(--text); display:flex; align-items:center; justify-content:space-between; gap:8px; text-align:left; }
   .model-select-btn:focus-visible { outline:none; border-color:var(--accent); }
   .model-select-btn .caret { color:var(--muted); font-size:12px; flex-shrink:0; }
-  .model-dropdown-list { position:absolute; left:0; right:0; top:calc(100% + 4px); max-height:320px; overflow-y:auto; z-index:40;
-                         background:#14161a; border:1px solid #3a3f4b; border-radius:8px; padding:4px; box-shadow:0 12px 28px rgba(0,0,0,.55); }
+  .model-dropdown-list { position:absolute; left:0; right:0; top:calc(100% + 4px); max-height:320px; z-index:40; display:flex; flex-direction:column;
+                         background:#14161a; border:1px solid #3a3f4b; border-radius:8px; box-shadow:0 12px 28px rgba(0,0,0,.55); overflow:hidden; }
+  .model-search-wrap { padding:6px; border-bottom:1px solid #262b36; background:#14161a; }
+  .model-search-wrap[hidden] { display:none; }
+  .model-search { width:100%; padding:6px 9px; font-size:13px; border-radius:6px; border:1px solid #323744; background:#0f1116; color:var(--text); }
+  .model-search:focus { outline:none; border-color:var(--accent); }
+  .model-option-items { overflow-y:auto; padding:4px; flex:1; }
+  .model-empty { padding:10px; font-size:12.5px; color:var(--muted); text-align:center; }
   .model-option { padding:8px 10px; font-size:14px; border-radius:6px; cursor:pointer; color:var(--text); user-select:none; }
   .model-option:hover, .model-option.focused { background:#252b36; }
   .model-option[aria-selected="true"] { background:#203252; color:#fff; font-weight:600; }
@@ -107,12 +120,18 @@
       <label for="modelDropdownBtn">Model</label>
       <span id="modelRemoveHint" class="model-hint">Right-click to remove</span>
     </div>
+    <div id="categoryTabs" class="cat-tabs" role="tablist" aria-label="Pet category"></div>
     <div id="modelDropdown" class="model-dropdown">
       <button type="button" id="modelDropdownBtn" class="model-select-btn" aria-haspopup="listbox" aria-expanded="false">
         <span id="modelDropdownLabel">Domestic Shorthair Cat Urn (Complete)</span>
         <span class="caret" aria-hidden="true">▾</span>
       </button>
-      <div id="modelDropdownList" class="model-dropdown-list" role="listbox" hidden></div>
+      <div id="modelDropdownList" class="model-dropdown-list" role="listbox" hidden>
+        <div id="modelSearchWrap" class="model-search-wrap">
+          <input type="search" id="modelSearchInput" class="model-search" placeholder="Search breeds…" autocomplete="off" aria-label="Search breeds">
+        </div>
+        <div id="modelOptionItems" class="model-option-items"></div>
+      </div>
     </div>
     <select id="modelSelect" hidden>
       <option value="cat" selected>Domestic Shorthair Cat Urn (Complete)</option>
@@ -199,7 +218,8 @@ import { STLLoader } from "three/addons/loaders/STLLoader.js";
 
 const $ = (id) => document.getElementById(id);
 const input = $("text"), modelSelect = $("modelSelect"), weightSlider = $("weightSlider"), weightInput = $("weightInput"), lbsReadout = $("lbsReadout"), status = $("status");
-const modelDropdown = $("modelDropdown"), modelDropdownBtn = $("modelDropdownBtn"), modelDropdownLabel = $("modelDropdownLabel"), modelDropdownList = $("modelDropdownList");
+const categoryTabs = $("categoryTabs"), modelDropdown = $("modelDropdown"), modelDropdownBtn = $("modelDropdownBtn"), modelDropdownLabel = $("modelDropdownLabel"), modelDropdownList = $("modelDropdownList");
+const modelSearchWrap = $("modelSearchWrap"), modelSearchInput = $("modelSearchInput"), modelOptionItems = $("modelOptionItems");
 const modelRemoveHint = $("modelRemoveHint"), modelContextMenu = $("modelContextMenu"), ctxModelLabel = $("ctxModelLabel"), ctxRemoveBtn = $("ctxRemoveBtn");
 const confirmDeleteModal = $("confirmDeleteModal"), confirmDeleteLabel = $("confirmDeleteLabel"), cancelDeleteBtn = $("cancelDeleteBtn"), confirmDeleteBtn = $("confirmDeleteBtn");
 const previewBtn = $("previewBtn"), downloadBothBtn = $("downloadBothBtn");
@@ -418,7 +438,8 @@ function setStatus(msg, state = "") {
 }
 function busy(b) {
   previewBtn.disabled = downloadBothBtn.disabled = modeMasterBtn.disabled = modeLicenseeBtn.disabled = b;
-  input.disabled = modelSelect.disabled = modelDropdownBtn.disabled = weightSlider.disabled = weightInput.disabled = b;
+  input.disabled = modelSelect.disabled = modelDropdownBtn.disabled = modelSearchInput.disabled = weightSlider.disabled = weightInput.disabled = b;
+  for (const btn of categoryTabs.querySelectorAll(".cat-tab")) btn.disabled = b;
   if (b) { closeModelDropdown(); hideContextMenu(); }
 }
 input.addEventListener("input", () => { $("count").textContent = input.value.length; updateSliderReadout(false); });
@@ -450,6 +471,116 @@ weightInput.addEventListener("keydown", (e) => {
     if (input.value.trim()) preview();
   }
 });
+const CATEGORY_ORDER = ["cat", "dog", "other", "base"];
+const CATEGORY_LABELS = { cat: "Cats", dog: "Dogs", other: "Other", base: "Base" };
+let allVisibleModels = [];
+let activeCategory = "cat";
+const lastModelByCategory = {};
+
+function inferModelCategory(m) {
+  if (m && typeof m.category === "string" && m.category) return m.category;
+  return (m && m.id === "base") ? "base" : "other";
+}
+function sortedModelsForCategory(cat) {
+  return allVisibleModels
+    .filter((m) => inferModelCategory(m) === cat)
+    .slice()
+    .sort((a, b) => String(a.label || "").localeCompare(String(b.label || "")));
+}
+function availableCategories() {
+  const counts = {};
+  for (const m of allVisibleModels) {
+    const c = inferModelCategory(m);
+    counts[c] = (counts[c] || 0) + 1;
+  }
+  return CATEGORY_ORDER.filter((c) => counts[c] > 0).map((c) => ({ cat: c, count: counts[c] }));
+}
+function renderCategoryTabs() {
+  const cats = availableCategories();
+  if (cats.length && !cats.some((c) => c.cat === activeCategory)) {
+    activeCategory = cats[0].cat;
+  }
+  categoryTabs.replaceChildren();
+  categoryTabs.hidden = cats.length === 0;
+  for (const { cat, count } of cats) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "cat-tab" + (cat === activeCategory ? " active" : "") + (cat === "base" ? " cat-tab-base" : "");
+    btn.setAttribute("role", "tab");
+    btn.setAttribute("aria-selected", cat === activeCategory ? "true" : "false");
+    btn.dataset.category = cat;
+    btn.disabled = modelDropdownBtn.disabled;
+    const lbl = document.createElement("span");
+    lbl.textContent = CATEGORY_LABELS[cat] || cat;
+    btn.appendChild(lbl);
+    if (cat !== "base") {
+      const cnt = document.createElement("span");
+      cnt.className = "cat-count";
+      cnt.textContent = `(${count})`;
+      btn.appendChild(cnt);
+    }
+    btn.addEventListener("click", () => { hideContextMenu(); switchCategory(cat); });
+    categoryTabs.appendChild(btn);
+  }
+}
+function renderCategoryOptions() {
+  const items = sortedModelsForCategory(activeCategory);
+  modelSearchWrap.hidden = items.length <= 3;
+  const query = modelSearchWrap.hidden ? "" : modelSearchInput.value.trim().toLowerCase();
+  const filtered = query
+    ? items.filter((m) => String(m.label || "").toLowerCase().includes(query) || String(m.id || "").toLowerCase().includes(query))
+    : items;
+
+  modelOptionItems.replaceChildren();
+  if (!filtered.length) {
+    const empty = document.createElement("div");
+    empty.className = "model-empty";
+    empty.textContent = query ? "No matching breeds" : "No models in this category";
+    modelOptionItems.appendChild(empty);
+    return;
+  }
+  for (const m of filtered) {
+    const divOpt = document.createElement("div");
+    divOpt.className = "model-option";
+    divOpt.setAttribute("role", "option");
+    divOpt.dataset.modelId = m.id;
+    divOpt.textContent = m.label;
+    divOpt.addEventListener("click", () => { hideContextMenu(); selectModelById(m.id); });
+    divOpt.addEventListener("contextmenu", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      showContextMenuForModel(m.id, m.label, e.clientX, e.clientY);
+    });
+    modelOptionItems.appendChild(divOpt);
+  }
+  syncModelDropdownSelection();
+}
+function activateCategoryForModel(modelId) {
+  const match = allVisibleModels.find((m) => m.id === modelId);
+  if (!match) return;
+  const targetCat = inferModelCategory(match);
+  lastModelByCategory[targetCat] = modelId;
+  if (activeCategory !== targetCat) {
+    activeCategory = targetCat;
+    modelSearchInput.value = "";
+  }
+  renderCategoryTabs();
+  renderCategoryOptions();
+}
+function switchCategory(cat) {
+  if (cat === activeCategory) return;
+  const currentId = modelSelect.value;
+  if (currentId) lastModelByCategory[activeCategory] = currentId;
+  activeCategory = cat;
+  modelSearchInput.value = "";
+  renderCategoryTabs();
+  renderCategoryOptions();
+  const items = sortedModelsForCategory(cat);
+  if (!items.length) return;
+  const remembered = lastModelByCategory[cat];
+  const target = (remembered && items.some((m) => m.id === remembered)) ? remembered : items[0].id;
+  selectModelById(target);
+}
 function canRemoveModels() {
   return Boolean(isMasterHost && appMode === "master");
 }
@@ -458,7 +589,7 @@ function syncModelDropdownSelection() {
   const spec = getSpec(curId);
   const selectedOpt = modelSelect.options[modelSelect.selectedIndex];
   modelDropdownLabel.textContent = (selectedOpt && selectedOpt.textContent) || (spec && spec.label) || curId;
-  for (const el of modelDropdownList.querySelectorAll(".model-option")) {
+  for (const el of modelOptionItems.querySelectorAll(".model-option")) {
     const isSel = el.dataset.modelId === curId;
     el.setAttribute("aria-selected", isSel ? "true" : "false");
     el.classList.toggle("focused", isSel);
@@ -466,11 +597,13 @@ function syncModelDropdownSelection() {
 }
 function openModelDropdown() {
   if (modelDropdownBtn.disabled) return;
-  syncModelDropdownSelection();
+  modelSearchInput.value = "";
+  renderCategoryOptions();
   modelDropdownList.hidden = false;
   modelDropdownBtn.setAttribute("aria-expanded", "true");
-  const cur = modelDropdownList.querySelector('.model-option[aria-selected="true"]');
+  const cur = modelOptionItems.querySelector('.model-option[aria-selected="true"]');
   if (cur && typeof cur.scrollIntoView === "function") cur.scrollIntoView({ block: "nearest" });
+  if (!modelSearchWrap.hidden) modelSearchInput.focus();
 }
 function closeModelDropdown() {
   if (!modelDropdownList.hidden) {
@@ -481,6 +614,7 @@ function closeModelDropdown() {
 function selectModelById(id) {
   const changed = modelSelect.value !== id;
   modelSelect.value = id;
+  activateCategoryForModel(id);
   syncModelDropdownSelection();
   closeModelDropdown();
   if (changed) {
@@ -530,8 +664,14 @@ async function confirmDeleteModel() {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ model: targetId }),
     });
+    if (res.status === 404) {
+      throw new Error("Delete endpoint not active on this server — restart Pet Urn Customizer and try again.");
+    }
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || "Failed to remove model.");
+    for (const c of Object.keys(lastModelByCategory)) {
+      if (lastModelByCategory[c] === targetId) delete lastModelByCategory[c];
+    }
     if (previewLoadedModel === targetId && mesh) {
       scene.remove(mesh);
       mesh.geometry.dispose();
@@ -562,7 +702,7 @@ modelDropdownBtn.addEventListener("contextmenu", (e) => {
   }
 });
 modelDropdownBtn.addEventListener("keydown", (e) => {
-  const opts = Array.from(modelDropdownList.querySelectorAll(".model-option"));
+  const opts = Array.from(modelOptionItems.querySelectorAll(".model-option"));
   if (!opts.length) return;
   if (e.key === "ArrowDown" || e.key === "ArrowUp") {
     e.preventDefault();
@@ -573,6 +713,18 @@ modelDropdownBtn.addEventListener("keydown", (e) => {
     e.preventDefault();
     if (modelDropdownList.hidden) openModelDropdown();
     else closeModelDropdown();
+  }
+});
+modelSearchInput.addEventListener("input", renderCategoryOptions);
+modelSearchInput.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") {
+    e.preventDefault();
+    closeModelDropdown();
+    modelDropdownBtn.focus();
+  } else if (e.key === "Enter") {
+    e.preventDefault();
+    const first = modelOptionItems.querySelector(".model-option");
+    if (first && first.dataset.modelId) selectModelById(first.dataset.modelId);
   }
 });
 ctxRemoveBtn.addEventListener("click", () => {
@@ -784,10 +936,10 @@ function syncModelsFromStatus(s, isInitial = false) {
 
   const current = modelSelect.value;
   let newlyAddedId = null;
+  allVisibleModels = visibleModels.map((m) => ({ ...m, category: inferModelCategory(m) }));
   modelSelect.replaceChildren();
-  modelDropdownList.replaceChildren();
   const incomingIds = new Set();
-  for (const m of visibleModels) {
+  for (const m of allVisibleModels) {
     incomingIds.add(m.id);
     if (!isInitial && m.id !== "base" && !knownModelIds.has(m.id)) {
       newlyAddedId = m.id;
@@ -795,6 +947,7 @@ function syncModelsFromStatus(s, isInitial = false) {
     MODEL_SPECS[m.id] = {
       ...(MODEL_SPECS[m.id] || {}),
       label: m.label,
+      category: m.category,
       origCapacityMl: m.origCapacityMl,
       origDiamMm: m.origDiamMm,
       origHeightMm: m.origHeightMm,
@@ -808,24 +961,15 @@ function syncModelsFromStatus(s, isInitial = false) {
     opt.textContent = m.label;
     if (m.id === current) opt.selected = true;
     modelSelect.appendChild(opt);
-
-    const divOpt = document.createElement("div");
-    divOpt.className = "model-option";
-    divOpt.setAttribute("role", "option");
-    divOpt.dataset.modelId = m.id;
-    divOpt.textContent = m.label;
-    divOpt.addEventListener("click", () => { hideContextMenu(); selectModelById(m.id); });
-    divOpt.addEventListener("contextmenu", (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      showContextMenuForModel(m.id, m.label, e.clientX, e.clientY);
-    });
-    modelDropdownList.appendChild(divOpt);
   }
-  if (!incomingIds.has(modelSelect.value) && visibleModels.length > 0) {
-    modelSelect.value = visibleModels[0].id;
+  const currentRemoved = !incomingIds.has(modelSelect.value);
+  if (currentRemoved && allVisibleModels.length > 0) {
+    const sameCat = sortedModelsForCategory(activeCategory);
+    const fallback = sameCat.length > 0
+      ? sameCat[0]
+      : (sortedModelsForCategory(availableCategories()[0]?.cat || activeCategory)[0] || allVisibleModels[0]);
+    modelSelect.value = fallback.id;
   }
-  syncModelDropdownSelection();
   knownModelIds.clear();
   for (const id of incomingIds) knownModelIds.add(id);
 
@@ -834,16 +978,24 @@ function syncModelsFromStatus(s, isInitial = false) {
     if (urlModel && incomingIds.has(urlModel)) {
       modelSelect.value = urlModel;
     }
+    activateCategoryForModel(modelSelect.value);
     syncModelDropdownSelection();
     applyBreedTypicalWeight(modelSelect.value);
   } else if (newlyAddedId) {
     modelSelect.value = newlyAddedId;
+    activateCategoryForModel(newlyAddedId);
     syncModelDropdownSelection();
     applyBreedTypicalWeight(newlyAddedId);
     if (input.value.trim()) preview();
   } else {
+    activateCategoryForModel(modelSelect.value);
     syncModelDropdownSelection();
-    updateSliderReadout(true);
+    if (currentRemoved) {
+      applyBreedTypicalWeight(modelSelect.value);
+      if (input.value.trim()) preview();
+    } else {
+      updateSliderReadout(true);
+    }
   }
 }
 
@@ -867,7 +1019,7 @@ async function handleStripeReturn() {
 
   if (cancelled) {
     if (saved) {
-      if (saved.model && MODEL_SPECS[saved.model]) modelSelect.value = saved.model;
+      if (saved.model && MODEL_SPECS[saved.model]) { modelSelect.value = saved.model; activateCategoryForModel(saved.model); syncModelDropdownSelection(); }
       if (saved.weightKg) setWeightKg(saved.weightKg, true);
       if (saved.text) { input.value = saved.text; $("count").textContent = String(input.value.length); }
     }
@@ -884,7 +1036,7 @@ async function handleStripeReturn() {
     const mId = info.model || (saved && saved.model);
     const wKg = info.weightKg || (saved && saved.weightKg);
     const txt = info.text || (saved && saved.text) || "";
-    if (mId && MODEL_SPECS[mId]) { modelSelect.value = mId; syncModelDropdownSelection(); }
+    if (mId && MODEL_SPECS[mId]) { modelSelect.value = mId; activateCategoryForModel(mId); syncModelDropdownSelection(); }
     if (wKg) setWeightKg(wKg, true);
     input.value = txt;
     $("count").textContent = String(txt.length);

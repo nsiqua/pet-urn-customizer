@@ -8,6 +8,7 @@ import struct
 import sys
 import tempfile
 import threading
+import types
 import unittest
 from http.server import ThreadingHTTPServer
 from pathlib import Path
@@ -18,6 +19,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+import catalog
 import engraver
 import licensing
 import server
@@ -645,6 +647,8 @@ class TestEngraverServerAPI(unittest.TestCase):
         self.assertIn('id="modelDropdownBtn"', html_text)
         self.assertIn('id="modelContextMenu"', html_text)
         self.assertIn('id="confirmDeleteModal"', html_text)
+        self.assertIn('id="categoryTabs"', html_text)
+        self.assertIn('id="modelSearchInput"', html_text)
 
     def test_delete_model_api_master_only_and_security_guards(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -749,6 +753,137 @@ class TestEngraverServerAPI(unittest.TestCase):
                     self.assertFalse(sf_stl.exists())
                     self.assertTrue(sf_lid.exists())
                     self.assertEqual([m["id"] for m in res2["models"]], ["base"])
+
+    def test_catalog_categories_and_variant_classification(self) -> None:
+        self.assertEqual(catalog.classify_model_category("base"), "base")
+        for cat_slug in ("cat", "scottish_fold", "maine_coon", "persian", "longhair", "longhair_no_base"):
+            self.assertEqual(catalog.classify_model_category(cat_slug), "cat", cat_slug)
+        for dog_slug in ("french_bulldog", "poodle", "labrador", "dachshund", "poodle_v2"):
+            self.assertEqual(catalog.classify_model_category(dog_slug), "dog", dog_slug)
+        for other_slug in ("rabbit", "guinea_pig"):
+            self.assertEqual(catalog.classify_model_category(other_slug), "other", other_slug)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            base_rec = _build_synthetic_base_records()
+            lid_rec = _build_synthetic_lid_records()
+            base_placed = stl_io.transform_base_records_to_cat_space(
+                base_rec, z_shift=5.80, xy_shift=(128.0, 128.0), scale_factor=1.0
+            )
+            base_stl = root / "Base with Screw2.stl"
+            _write_binary_stl(base_stl, base_rec, "Synthetic Base")
+            sf_lid = root / "Scottish_Fold_Lid.stl"
+            _write_binary_stl(sf_lid, lid_rec, "LIDv1")
+            sf_body = _build_synthetic_cat_body_records(face_deg=-40.9)
+            sf_stl = root / "Scottish_Fold_Complete_Blank.stl"
+            _write_binary_stl(sf_stl, np.concatenate([sf_body, base_placed]), "BLANKv1|cap_ml=507.7")
+            for name in ("Dachshund", "Rabbit"):
+                _write_binary_stl(
+                    root / f"{name}_Complete_Blank.stl",
+                    np.concatenate([sf_body, base_placed]),
+                    "BLANKv1|cap_ml=200.0",
+                )
+            live_base = engraver.Base(
+                base_stl, root / "Domestic_Shorthair_Complete_Blank.stl", sf_stl, sf_lid,
+                max_cached_breeds=1, auto_discover=True,
+            )
+            with mock.patch.object(engraver, "_base", live_base), mock.patch.object(
+                engraver, "get_base", return_value=live_base
+            ), mock.patch.object(server, "_current_engraver", return_value=engraver):
+                code, _, body = self._req("GET", "/api/status")
+                self.assertEqual(code, 200)
+                st = json.loads(body)
+                by_id = {m["id"]: m for m in st["models"]}
+                self.assertEqual(by_id["scottish_fold"]["category"], "cat")
+                self.assertEqual(by_id["dachshund"]["category"], "dog")
+                self.assertEqual(by_id["rabbit"]["category"], "other")
+                self.assertEqual(by_id["base"]["category"], "base")
+
+    def test_hot_patch_enables_delete_on_legacy_server_handler(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            base_rec = _build_synthetic_base_records()
+            lid_rec = _build_synthetic_lid_records()
+            base_placed = stl_io.transform_base_records_to_cat_space(
+                base_rec, z_shift=5.80, xy_shift=(128.0, 128.0), scale_factor=1.0
+            )
+            base_stl = root / "Base with Screw2.stl"
+            _write_binary_stl(base_stl, base_rec, "Synthetic Base")
+            sf_lid = root / "Scottish_Fold_Lid.stl"
+            _write_binary_stl(sf_lid, lid_rec, "LIDv1")
+            sf_body = _build_synthetic_cat_body_records(face_deg=-40.9)
+            sf_stl = root / "Scottish_Fold_Complete_Blank.stl"
+            _write_binary_stl(sf_stl, np.concatenate([sf_body, base_placed]), "BLANKv1|cap_ml=507.7")
+            dach_stl = root / "Dachshund_Complete_Blank.stl"
+            dach_lid = root / "Dachshund_Lid.stl"
+            _write_binary_stl(dach_stl, np.concatenate([sf_body, base_placed]), "BLANKv1|cap_ml=152.4")
+            _write_binary_stl(dach_lid, lid_rec, "LIDv1")
+
+            live_base = engraver.Base(
+                base_stl, root / "Domestic_Shorthair_Complete_Blank.stl", sf_stl, sf_lid,
+                max_cached_breeds=1, auto_discover=True,
+            )
+            master_key = root / "master.key"
+            master_key.write_text("secret", encoding="utf-8")
+            lic = licensing.LicenseManager(workspace_dir=root, master_key_path=master_key)
+
+            class LegacyHandler(server.Handler):
+                _supports_model_delete_native = False
+
+                def do_POST(self) -> None:
+                    self._error(404, "Not found")
+
+            fake_mod = types.SimpleNamespace(
+                Handler=LegacyHandler,
+                _is_valid_local_host=server._is_valid_local_host,
+                _is_trusted_local_origin=server._is_trusted_local_origin,
+                _read_json_object=server._read_json_object,
+                _current_engraver=lambda: engraver,
+                _license_mgr=lic,
+                _record_server_error=server._record_server_error,
+            )
+            catalog._hot_patch_running_server([fake_mod])
+            first_orig = LegacyHandler._orig_unpatched_do_post
+            catalog._hot_patch_running_server([fake_mod])
+            self.assertIs(LegacyHandler._orig_unpatched_do_post, first_orig)
+
+            httpd = ThreadingHTTPServer(("127.0.0.1", 0), LegacyHandler)
+            port = httpd.server_address[1]
+            th = threading.Thread(target=httpd.serve_forever, daemon=True)
+            th.start()
+            try:
+                with mock.patch.object(engraver, "_base", live_base), mock.patch.object(
+                    engraver, "get_base", return_value=live_base
+                ):
+                    def _post(path: str, payload: dict, extra_hdrs: dict | None = None):
+                        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=15)
+                        hdrs = {"Content-Type": "application/json", **(extra_hdrs or {})}
+                        conn.request("POST", path, body=json.dumps(payload).encode("utf-8"), headers=hdrs)
+                        resp = conn.getresponse()
+                        data = resp.read()
+                        conn.close()
+                        return resp.status, data
+
+                    lic.set_mode("licensee")
+                    code, _ = _post("/api/models/delete", {"model": "dachshund"})
+                    self.assertEqual(code, 403)
+                    self.assertTrue(dach_stl.exists())
+
+                    lic.set_mode("master")
+                    code, _ = _post("/api/models/delete", {"model": "dachshund"}, {"Origin": "https://evil.example"})
+                    self.assertEqual(code, 403)
+                    self.assertTrue(dach_stl.exists())
+
+                    code, raw = _post("/api/models/delete", {"model": "dachshund"})
+                    self.assertEqual(code, 200)
+                    res = json.loads(raw)
+                    self.assertEqual(res["removedModel"], "dachshund")
+                    self.assertFalse(dach_stl.exists())
+                    self.assertFalse(dach_lid.exists())
+                    self.assertNotIn("dachshund", {m["id"] for m in res["models"]})
+            finally:
+                httpd.shutdown()
+                httpd.server_close()
 
 
 if __name__ == "__main__":
