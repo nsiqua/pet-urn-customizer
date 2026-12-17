@@ -1,0 +1,528 @@
+{
+  "schema_version": 1,
+  "release_tag": "models-v1",
+  "models": [
+    {
+      "id": "abyssinian",
+      "label": "Abyssinian Cat Urn (Complete)",
+      "category": "cat",
+      "origCapacityMl": 239.4,
+      "origDiamMm": 100.21,
+      "origHeightMm": 159.86,
+      "lidOrigDiamMm": 64.61,
+      "lidOrigHeightMm": 8.78,
+      "typicalWeightKg": 3.8,
+      "files": [
+        "Abyssinian_Complete_Blank.stl",
+        "Abyssinian_Lid.stl"
+      ],
+      "asset_url": "https://github.com/nsiqua/pet-urn-customizer/releases/download/models-v1/abyssinian.zip",
+      "sha256": "c8faff3d2741b2f0e1aa88a6dd0a55b777d06aff3cdf5389bcbc45018d9b77a1",
+      "size_bytes": 114914114
+    },
+    {
+      "id": "australian_shepherd",
+      "label": "Australian Shepherd Dog Urn (Complete)",
+      "category": "dog",
+      "origCapacityMl": 173.6,
+      "origDiamMm": 101.08,
+      "origHeightMm": 130.63,
+      "lidOrigDiamMm": 64.61,
+      "lidOrigHeightMm": 8.78,
+      "typicalWeightKg": 24.0,
+      "files": [
+        "Australian_Shepherd_Complete_Blank.stl",
+        "Australian_Shepherd_Lid.stl"
+      ],
+      "asset_url": "https://github.com/nsiqua/pet-urn-customizer/releases/download/models-v1/australian_shepherd.zip",
+      "sha256": "993010201fb8424d5bd278c760a60a536e1954c69072fddd9a118fc8f8beeb9d",
+      "size_bytes": 113702607
+    },
+    {
+      "id": "beagle",
+      "label": "Beagle Dog Urn (Complete)",
+      "category": "dog",
+      "origCapacityMl": 160.5,
+      "origDiamMm": 106.89,
+      "origHeightMm": 122.06,
+      "lidOrigDiamMm": 64.61,
+      "lidOrigHeightMm": 8.78,
+      "typicalWeightKg": 11.0,
+      "files": [
+        "Beagle_Complete_Blank.stl",
+        "Beagle_Lid.stl"
+      ],
+      "asset_url": "https://github.com/nsiqua/pet-urn-customizer/releases/download/models-v1/beagle.zip",
+      "sha256": "88a9087e5297b0834b8c9e207be310c41d8bbbe3d89fc430ef666a9a9c806e22",
+      "size_bytes": 111384713
+    },
+    {
+      "id": "bengal",
+      "label": "Bengal Cat Urn (Complete)",
+      "category": "cat",
+      "origCapacityMl": 268.7,
+      "origDiamMm": 100.0,
+      "origHeightMm": 150.47,
+      "lidOrigDiamMm": 64.61,
+      "lidOrigHeightMm": 8.78,
+      "typicalWeightKg": 5.2,
+      "files": [
+        "Bengal_Complete_Blank.stl",
+        "Bengal_Lid.stl"
+      ],
+      "asset_url": "https://github.com/nsiqua/pet-urn-customizer/releases/download/models-v1/bengal.zip",
+      "sha256": "3a6b7d21447a4ede07df6e43fa9867f7cea735b89877e7564bc1b4689c749499",
+      "size_bytes": 108902353
+    },
+    {
+      "id": "british_shorthair",
+      "label": "British Shorthair Cat Urn (Complete)",
+      "category": "cat",
+      "origCapacityMl": 272.5,
+      "origDiamMm": 108.85,
+      "origHeightMm": 131.05,
+      "lidOrigDiamMm": 64.61,
+      "lidOrigHeightMm": 8.78,
+      "typicalWeightKg": 5.5,
+      "files": [
+        "British_Shorthair_Complete_Blank.stl",
+        "British_Shorthair_Lid.stl"
+      ],
+      "asset_url": "https://github.com/nsiqua/pet-urn-customizer/releases/download/models-v1/british_shorthair.zip",
+      "sha256": "04d9d46f3053a0a0f85ea5289cd29dc218b681729b9858f2cc8587b4231e1212",
+      "size_bytes": 116234926
+    },
+    {
+      "id": "bulldog",
+      "label": "Bulldog Dog Urn (Complete)",
+      "category": "dog",
+      "origCapacityMl": 189.1,
+      "origDiamMm": 101.75,
+      "origHeightMm": 117.76,
+      "lidOrigDiamMm": 64.61,
+      "lidOrigHeightMm": 8.78,
+      "typicalWeightKg": 21.5,
+      "files": [
+        "Bulldog_Complete_Blank.stl",
+        "Bulldog_Lid.stl"
+      ],
+      "asset_url": "https://github.com/nsiqua/pet-urn-customizer/releases/download/models-v1/bulldog.zip",
+      "sha256": "3aba127913c9b5c2a42e746e8a61ad5e1950f7ef482a5f91f384915117da7d94",
+      "size_bytes": 113131596
+    },
+    {
+      "id": "cane_corso",
+      "label": "Cane Corso Dog Urn (Complete)",
+      "category": "dog",
+      "origCapacityMl": 150.7,
+      "origDiamMm": 114.28,
+      "origHeightMm": 124.24,
+      "lidOrigDiamMm": 64.61,
+      "lidOrigHeightMm": 8.78,
+      "typicalWeightKg": 47.0,
+      "files": [
+        "Cane_Corso_Complete_Blank.stl",
+        "Cane_Corso_Lid.stl"
+      ],
+      "asset_url": "https://github.com/nsiqua/pet-urn-customizer/releases/download/models-v1/cane_corso.zip",
+      "sha256": "c89253ca5bdcecff445a13c50db5eeca96c62c10fa1f0f05e971ba3b31a9ec99",
+      "size_bytes": 110035997
+    },
+    {
+      "id": "cat",
+      "label": "Domestic Shorthair Cat Urn (Complete)",
+      "category": "cat",
+      "origCapacityMl": 455.7,
+      "origDiamMm": 100.0,
+      "origHeightMm": 145.11,
+      "lidOrigDiamMm": 64.61,
+      "lidOrigHeightMm": 8.78,
+      "typicalWeightKg": 4.5,
+      "files": [
+        "Domestic_Shorthair_Complete_Blank.stl",
+        "Domestic_Shorthair_Lid.stl"
+      ],
+      "asset_url": "https://github.com/nsiqua/pet-urn-customizer/releases/download/models-v1/domestic_shorthair.zip",
+      "sha256": "2b00461b0b22047b937b515673066ce048d28080ddbb2da9a80c59f7ad2c2025",
+      "size_bytes": 112751435
+    },
+    {
+      "id": "cavalier_king_charles",
+      "label": "Cavalier King Charles Dog Urn (Complete)",
+      "category": "dog",
+      "origCapacityMl": 157.7,
+      "origDiamMm": 100.0,
+      "origHeightMm": 118.06,
+      "lidOrigDiamMm": 64.61,
+      "lidOrigHeightMm": 8.78,
+      "typicalWeightKg": 7.0,
+      "files": [
+        "Cavalier_King_Charles_Complete_Blank.stl",
+        "Cavalier_King_Charles_Lid.stl"
+      ],
+      "asset_url": "https://github.com/nsiqua/pet-urn-customizer/releases/download/models-v1/cavalier_king_charles.zip",
+      "sha256": "da515ac0f240bdd17f7a95f450aca0b0f9e57ba68fd538c1efa2e4de74ae7d9e",
+      "size_bytes": 114239669
+    },
+    {
+      "id": "dachshund",
+      "label": "Dachshund Dog Urn (Complete)",
+      "category": "dog",
+      "origCapacityMl": 139.5,
+      "origDiamMm": 120.64,
+      "origHeightMm": 124.25,
+      "lidOrigDiamMm": 64.61,
+      "lidOrigHeightMm": 8.78,
+      "typicalWeightKg": 9.5,
+      "files": [
+        "Dachshund_Complete_Blank.stl",
+        "Dachshund_Lid.stl"
+      ],
+      "asset_url": "https://github.com/nsiqua/pet-urn-customizer/releases/download/models-v1/dachshund.zip",
+      "sha256": "6e72e49c08b61c9811fc90afd23dc77dac5c8ed29e0c73d0b598be4d42564070",
+      "size_bytes": 111631144
+    },
+    {
+      "id": "devon_rex",
+      "label": "Devon Rex Cat Urn (Complete)",
+      "category": "cat",
+      "origCapacityMl": 156.5,
+      "origDiamMm": 100.0,
+      "origHeightMm": 131.75,
+      "lidOrigDiamMm": 64.61,
+      "lidOrigHeightMm": 8.78,
+      "typicalWeightKg": 3.5,
+      "files": [
+        "Devon_Rex_Complete_Blank.stl",
+        "Devon_Rex_Lid.stl"
+      ],
+      "asset_url": "https://github.com/nsiqua/pet-urn-customizer/releases/download/models-v1/devon_rex.zip",
+      "sha256": "baa44ca46415bec58a26ae4e718db66fa6a729942c0778972956f17425a34f9a",
+      "size_bytes": 110538186
+    },
+    {
+      "id": "doberman",
+      "label": "Doberman Dog Urn (Complete)",
+      "category": "dog",
+      "origCapacityMl": 140.0,
+      "origDiamMm": 100.0,
+      "origHeightMm": 147.19,
+      "lidOrigDiamMm": 64.61,
+      "lidOrigHeightMm": 8.78,
+      "typicalWeightKg": 36.0,
+      "files": [
+        "Doberman_Complete_Blank.stl",
+        "Doberman_Lid.stl"
+      ],
+      "asset_url": "https://github.com/nsiqua/pet-urn-customizer/releases/download/models-v1/doberman.zip",
+      "sha256": "c9ff60b9d7286cc4e216bfdafa445beb36b6acc8ef13b8c8108fc06c02183492",
+      "size_bytes": 110326588
+    },
+    {
+      "id": "exotic_shorthair",
+      "label": "Exotic Shorthair Cat Urn (Complete)",
+      "category": "cat",
+      "origCapacityMl": 360.8,
+      "origDiamMm": 104.9,
+      "origHeightMm": 136.99,
+      "lidOrigDiamMm": 64.61,
+      "lidOrigHeightMm": 8.78,
+      "typicalWeightKg": 4.8,
+      "files": [
+        "Exotic_Shorthair_Complete_Blank.stl",
+        "Exotic_Shorthair_Lid.stl"
+      ],
+      "asset_url": "https://github.com/nsiqua/pet-urn-customizer/releases/download/models-v1/exotic_shorthair.zip",
+      "sha256": "5bda7b411f2ec997964feced1689bb3156be447f711735b5404da77173cd58a8",
+      "size_bytes": 117035011
+    },
+    {
+      "id": "german_shepherd",
+      "label": "German Shepherd Dog Urn (Complete)",
+      "category": "dog",
+      "origCapacityMl": 168.8,
+      "origDiamMm": 101.94,
+      "origHeightMm": 149.07,
+      "lidOrigDiamMm": 64.61,
+      "lidOrigHeightMm": 8.78,
+      "typicalWeightKg": 34.0,
+      "files": [
+        "German_Shepherd_Complete_Blank.stl",
+        "German_Shepherd_Lid.stl"
+      ],
+      "asset_url": "https://github.com/nsiqua/pet-urn-customizer/releases/download/models-v1/german_shepherd.zip",
+      "sha256": "847d09061b0e61aba2c5ad92c6ab1e10f2e35f5d007b5ac32c595a6dd07fddc9",
+      "size_bytes": 110200327
+    },
+    {
+      "id": "german_shorthaired_pointer",
+      "label": "German Shorthaired Pointer Dog Urn (Complete)",
+      "category": "dog",
+      "origCapacityMl": 212.3,
+      "origDiamMm": 100.23,
+      "origHeightMm": 152.37,
+      "lidOrigDiamMm": 64.61,
+      "lidOrigHeightMm": 8.78,
+      "typicalWeightKg": 26.0,
+      "files": [
+        "German_Shorthaired_Pointer_Complete_Blank.stl",
+        "German_Shorthaired_Pointer_Lid.stl"
+      ],
+      "asset_url": "https://github.com/nsiqua/pet-urn-customizer/releases/download/models-v1/german_shorthaired_pointer.zip",
+      "sha256": "bfd54fad82d82fd029436de9853349ecc66ece83e91160185390161302c6c43b",
+      "size_bytes": 112588484
+    },
+    {
+      "id": "golden_retriever",
+      "label": "Golden Retriever Dog Urn (Complete)",
+      "category": "dog",
+      "origCapacityMl": 166.4,
+      "origDiamMm": 114.1,
+      "origHeightMm": 127.35,
+      "lidOrigDiamMm": 64.61,
+      "lidOrigHeightMm": 8.78,
+      "typicalWeightKg": 30.0,
+      "files": [
+        "Golden_Retriever_Complete_Blank.stl",
+        "Golden_Retriever_Lid.stl"
+      ],
+      "asset_url": "https://github.com/nsiqua/pet-urn-customizer/releases/download/models-v1/golden_retriever.zip",
+      "sha256": "4b68fe7cbba1fae949615b81a749359c11f0518b6737f116ab44b300c6f88f66",
+      "size_bytes": 111474592
+    },
+    {
+      "id": "labrador",
+      "label": "Labrador Dog Urn (Complete)",
+      "category": "dog",
+      "origCapacityMl": 143.2,
+      "origDiamMm": 106.02,
+      "origHeightMm": 124.36,
+      "lidOrigDiamMm": 64.61,
+      "lidOrigHeightMm": 8.78,
+      "typicalWeightKg": 32.0,
+      "files": [
+        "Labrador_Complete_Blank.stl",
+        "Labrador_Lid.stl"
+      ],
+      "asset_url": "https://github.com/nsiqua/pet-urn-customizer/releases/download/models-v1/labrador.zip",
+      "sha256": "2509bf6929c894bbdc4c22d6823a021de68e84323cc9c6b0bde2aa0df5c2a7bb",
+      "size_bytes": 110201191
+    },
+    {
+      "id": "longhair",
+      "label": "Longhair Cat Urn (Complete)",
+      "category": "cat",
+      "origCapacityMl": 328.3,
+      "origDiamMm": 104.48,
+      "origHeightMm": 131.24,
+      "lidOrigDiamMm": 64.61,
+      "lidOrigHeightMm": 8.78,
+      "typicalWeightKg": 4.8,
+      "files": [
+        "Longhair_Complete_Blank.stl",
+        "Longhair_Lid.stl"
+      ],
+      "asset_url": "https://github.com/nsiqua/pet-urn-customizer/releases/download/models-v1/longhair.zip",
+      "sha256": "140f52457ee149809be1a07ace5cf028d32550b8fa5629f37bac1f2c86bc1729",
+      "size_bytes": 113675832
+    },
+    {
+      "id": "maine_coon",
+      "label": "Maine Coon Cat Urn (Complete)",
+      "category": "cat",
+      "origCapacityMl": 346.6,
+      "origDiamMm": 100.0,
+      "origHeightMm": 151.82,
+      "lidOrigDiamMm": 64.61,
+      "lidOrigHeightMm": 8.78,
+      "typicalWeightKg": 7.5,
+      "files": [
+        "Maine_Coon_Complete_Blank.stl",
+        "Maine_Coon_Lid.stl"
+      ],
+      "asset_url": "https://github.com/nsiqua/pet-urn-customizer/releases/download/models-v1/maine_coon.zip",
+      "sha256": "26ab9c44e87225e0594a31f0fe01b201141f779fc11c75ae8cc4107c3da7987d",
+      "size_bytes": 107870365
+    },
+    {
+      "id": "norwegian",
+      "label": "Norwegian Cat Urn (Complete)",
+      "category": "cat",
+      "origCapacityMl": 353.4,
+      "origDiamMm": 100.0,
+      "origHeightMm": 133.11,
+      "lidOrigDiamMm": 64.61,
+      "lidOrigHeightMm": 8.78,
+      "typicalWeightKg": 6.2,
+      "files": [
+        "Norwegian_Complete_Blank.stl",
+        "Norwegian_Lid.stl"
+      ],
+      "asset_url": "https://github.com/nsiqua/pet-urn-customizer/releases/download/models-v1/norwegian.zip",
+      "sha256": "851c890a7d7ebabda3f4e5418ea1cb974332459f15326bacdab856d39480bae7",
+      "size_bytes": 109603029
+    },
+    {
+      "id": "persian",
+      "label": "Persian Cat Urn (Complete)",
+      "category": "cat",
+      "origCapacityMl": 342.5,
+      "origDiamMm": 106.54,
+      "origHeightMm": 130.67,
+      "lidOrigDiamMm": 64.61,
+      "lidOrigHeightMm": 8.78,
+      "typicalWeightKg": 4.5,
+      "files": [
+        "Persian_Complete_Blank.stl",
+        "Persian_Lid.stl"
+      ],
+      "asset_url": "https://github.com/nsiqua/pet-urn-customizer/releases/download/models-v1/persian.zip",
+      "sha256": "de4d1b8a74c27270029c73dd655fc3342924e49d3f786a7b1bbc241d3e3e0c57",
+      "size_bytes": 116911008
+    },
+    {
+      "id": "poodle",
+      "label": "Poodle Dog Urn (Complete)",
+      "category": "dog",
+      "origCapacityMl": 221.4,
+      "origDiamMm": 101.07,
+      "origHeightMm": 145.77,
+      "lidOrigDiamMm": 64.61,
+      "lidOrigHeightMm": 8.78,
+      "typicalWeightKg": 23.0,
+      "files": [
+        "Poodle_Complete_Blank.stl",
+        "Poodle_Lid.stl"
+      ],
+      "asset_url": "https://github.com/nsiqua/pet-urn-customizer/releases/download/models-v1/poodle.zip",
+      "sha256": "3329cd7b1c3455ba9a3c8f9c8653956fab6c46e7ea86e2c382f148d4b575471b",
+      "size_bytes": 115081169
+    },
+    {
+      "id": "ragdoll",
+      "label": "Ragdoll Cat Urn (Complete)",
+      "category": "cat",
+      "origCapacityMl": 371.4,
+      "origDiamMm": 105.6,
+      "origHeightMm": 140.58,
+      "lidOrigDiamMm": 64.61,
+      "lidOrigHeightMm": 8.78,
+      "typicalWeightKg": 6.8,
+      "files": [
+        "Ragdoll_Complete_Blank.stl",
+        "Ragdoll_Lid.stl"
+      ],
+      "asset_url": "https://github.com/nsiqua/pet-urn-customizer/releases/download/models-v1/ragdoll.zip",
+      "sha256": "6f7d6d9f75ee4d88ab5db448fba81515dd9566e9e1df35bb40ab90870967bcfd",
+      "size_bytes": 113550771
+    },
+    {
+      "id": "rottweiler",
+      "label": "Rottweiler Dog Urn (Complete)",
+      "category": "dog",
+      "origCapacityMl": 192.0,
+      "origDiamMm": 110.53,
+      "origHeightMm": 126.97,
+      "lidOrigDiamMm": 64.61,
+      "lidOrigHeightMm": 8.78,
+      "typicalWeightKg": 48.0,
+      "files": [
+        "Rottweiler_Complete_Blank.stl",
+        "Rottweiler_Lid.stl"
+      ],
+      "asset_url": "https://github.com/nsiqua/pet-urn-customizer/releases/download/models-v1/rottweiler.zip",
+      "sha256": "5ad4e4cdcb825a16397c3f715ff88d45af67465596fc0ff021600c564817179b",
+      "size_bytes": 113581026
+    },
+    {
+      "id": "scottish_fold",
+      "label": "Scottish Fold Cat Urn (Complete)",
+      "category": "cat",
+      "origCapacityMl": 507.7,
+      "origDiamMm": 100.0,
+      "origHeightMm": 149.48,
+      "lidOrigDiamMm": 64.61,
+      "lidOrigHeightMm": 8.78,
+      "typicalWeightKg": 4.5,
+      "files": [
+        "Scottish_Fold_Complete_Blank.stl",
+        "Scottish_Fold_Lid.stl"
+      ],
+      "asset_url": "https://github.com/nsiqua/pet-urn-customizer/releases/download/models-v1/scottish_fold.zip",
+      "sha256": "dacaa3ab2ec47e546e9997dd9e4fdbaec1287bd77d84aa08d1a0f7c7ecf1cac4",
+      "size_bytes": 112698615
+    },
+    {
+      "id": "siamese",
+      "label": "Siamese Cat Urn (Complete)",
+      "category": "cat",
+      "origCapacityMl": 249.4,
+      "origDiamMm": 100.0,
+      "origHeightMm": 158.65,
+      "lidOrigDiamMm": 64.61,
+      "lidOrigHeightMm": 8.78,
+      "typicalWeightKg": 3.8,
+      "files": [
+        "Siamese_Complete_Blank.stl",
+        "Siamese_Lid.stl"
+      ],
+      "asset_url": "https://github.com/nsiqua/pet-urn-customizer/releases/download/models-v1/siamese.zip",
+      "sha256": "4a4b1f8375181dfbce07ca04c2f06dd448b436a13139091ae97761ced6aab1a2",
+      "size_bytes": 104893610
+    },
+    {
+      "id": "siberian",
+      "label": "Siberian Cat Urn (Complete)",
+      "category": "cat",
+      "origCapacityMl": 371.5,
+      "origDiamMm": 100.0,
+      "origHeightMm": 137.63,
+      "lidOrigDiamMm": 64.61,
+      "lidOrigHeightMm": 8.78,
+      "typicalWeightKg": 6.0,
+      "files": [
+        "Siberian_Complete_Blank.stl",
+        "Siberian_Lid.stl"
+      ],
+      "asset_url": "https://github.com/nsiqua/pet-urn-customizer/releases/download/models-v1/siberian.zip",
+      "sha256": "6535f2774ddfd2d2a7709be95e51781e71eea56b283aa90146400d022197f3d9",
+      "size_bytes": 110360158
+    },
+    {
+      "id": "sphynx",
+      "label": "Sphynx Cat Urn (Complete)",
+      "category": "cat",
+      "origCapacityMl": 275.2,
+      "origDiamMm": 100.0,
+      "origHeightMm": 163.07,
+      "lidOrigDiamMm": 64.61,
+      "lidOrigHeightMm": 8.78,
+      "typicalWeightKg": 4.1,
+      "files": [
+        "Sphynx_Complete_Blank.stl",
+        "Sphynx_Lid.stl"
+      ],
+      "asset_url": "https://github.com/nsiqua/pet-urn-customizer/releases/download/models-v1/sphynx.zip",
+      "sha256": "432a9f3be3b38d62edc68080cdc9c024f543d1020a84a5362e697c230f607113",
+      "size_bytes": 107508532
+    },
+    {
+      "id": "yorkshire_terrier",
+      "label": "Yorkshire Terrier Dog Urn (Complete)",
+      "category": "dog",
+      "origCapacityMl": 167.4,
+      "origDiamMm": 102.92,
+      "origHeightMm": 127.24,
+      "lidOrigDiamMm": 64.61,
+      "lidOrigHeightMm": 8.78,
+      "typicalWeightKg": 2.8,
+      "files": [
+        "Yorkshire_Terrier_Complete_Blank.stl",
+        "Yorkshire_Terrier_Lid.stl"
+      ],
+      "asset_url": "https://github.com/nsiqua/pet-urn-customizer/releases/download/models-v1/yorkshire_terrier.zip",
+      "sha256": "b8210960c755697b6b66edb026f2373933c6bed1dac3636ead95d4bc98b3bb8f",
+      "size_bytes": 114037690
+    }
+  ]
+}

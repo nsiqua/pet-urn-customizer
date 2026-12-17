@@ -23,6 +23,7 @@ from typing import Any
 
 import engraver
 import licensing
+import model_downloads
 
 logger = logging.getLogger(__name__)
 
@@ -43,17 +44,36 @@ CAT_FILE = Path(__file__).with_name("catalog.py")
 STL_FILE = Path(__file__).with_name("stl_io.py")
 BAMBU_FILE = Path(__file__).with_name("bambu_export.py")
 LIC_FILE = Path(__file__).with_name("licensing.py")
+MODEL_DL_FILE = Path(__file__).with_name("model_downloads.py")
 ERROR_LOG = Path(__file__).with_name("server_error.log")
 _engr_mtime = ENGR_FILE.stat().st_mtime
 _cat_mtime = CAT_FILE.stat().st_mtime if CAT_FILE.exists() else 0.0
 _stl_mtime = STL_FILE.stat().st_mtime if STL_FILE.exists() else 0.0
 _bambu_mtime = BAMBU_FILE.stat().st_mtime if BAMBU_FILE.exists() else 0.0
 _lic_mtime = LIC_FILE.stat().st_mtime if LIC_FILE.exists() else 0.0
+_model_dl_mtime = MODEL_DL_FILE.stat().st_mtime if MODEL_DL_FILE.exists() else 0.0
 _RELOAD_LOCK = threading.Lock()
 _ERROR_LOG_LOCK = threading.Lock()
 _BASE_LOCK = engraver._LOCK
 _license_mgr = licensing.LicenseManager()
 _load_error: str | None = None
+
+
+def _download_scan_dir() -> Path:
+    base = engraver._base
+    return getattr(base, "_scan_dir", Path(__file__).resolve().parent) if base is not None else Path(__file__).resolve().parent
+
+
+def _on_download_installed() -> None:
+    base = engraver._base
+    if base is not None:
+        base.refresh_catalog()
+
+
+_download_mgr = model_downloads.ModelDownloadManager(
+    get_scan_dir=_download_scan_dir,
+    on_model_installed=_on_download_installed,
+)
 
 
 def _backfill_base(cached_base: Any, eng: types.ModuleType) -> Any:
@@ -92,13 +112,14 @@ def _backfill_base(cached_base: Any, eng: types.ModuleType) -> Any:
 
 def _current_engraver() -> types.ModuleType:
     """Reload core Python modules if modified, preserving `_base`, `_LOCK`, and `_license_mgr`."""
-    global _engr_mtime, _cat_mtime, _stl_mtime, _bambu_mtime, _lic_mtime, _license_mgr
+    global _engr_mtime, _cat_mtime, _stl_mtime, _bambu_mtime, _lic_mtime, _model_dl_mtime, _license_mgr, _download_mgr
     with _RELOAD_LOCK:
         mtime = ENGR_FILE.stat().st_mtime
         c_mtime = CAT_FILE.stat().st_mtime if CAT_FILE.exists() else 0.0
         s_mtime = STL_FILE.stat().st_mtime if STL_FILE.exists() else 0.0
         b_mtime = BAMBU_FILE.stat().st_mtime if BAMBU_FILE.exists() else 0.0
         l_mtime = LIC_FILE.stat().st_mtime if LIC_FILE.exists() else 0.0
+        mdl_mtime = MODEL_DL_FILE.stat().st_mtime if MODEL_DL_FILE.exists() else 0.0
         if l_mtime != _lic_mtime:
             prev_mode = _license_mgr.app_mode
             prev_pending = dict(_license_mgr._pending_orders)
@@ -113,6 +134,13 @@ def _current_engraver() -> types.ModuleType:
                 _license_mgr._app_mode = prev_mode
             _license_mgr._pending_orders = prev_pending
             _lic_mtime = l_mtime
+        if mdl_mtime != _model_dl_mtime and _download_mgr.snapshot().get("status") != "downloading":
+            importlib.reload(model_downloads)
+            _download_mgr = model_downloads.ModelDownloadManager(
+                get_scan_dir=_download_scan_dir,
+                on_model_installed=_on_download_installed,
+            )
+            _model_dl_mtime = mdl_mtime
         if mtime != _engr_mtime or c_mtime != _cat_mtime or s_mtime != _stl_mtime or b_mtime != _bambu_mtime:
             with _BASE_LOCK:
                 cached_base = engraver._base
@@ -324,6 +352,9 @@ class Handler(BaseHTTPRequestHandler):
                 logger.exception("[server] checkout session lookup failed")
                 return self._error(500, "Internal server error while checking payment status.")
             return self._send(200, json.dumps(info).encode("utf-8"), "application/json", {"Cache-Control": "no-store"})
+        if path == "/api/models/download/status":
+            _current_engraver()
+            return self._send(200, json.dumps(_download_mgr.snapshot()).encode("utf-8"), "application/json", {"Cache-Control": "no-store"})
         if path == "/api/status":
             eng = _current_engraver()
             lic_summary = _license_mgr.status_summary()
@@ -340,7 +371,12 @@ class Handler(BaseHTTPRequestHandler):
                     "has_lid": False,
                 }
             )
-            models = snap["models"]
+            if ready:
+                scan_dir = getattr(base, "_scan_dir", Path(__file__).resolve().parent)
+                models, dl_summary = _download_mgr.merge_catalog_items(scan_dir, snap["models"])
+            else:
+                models = snap["models"]
+                dl_summary = {"missingCount": 0, "missingSizeBytes": 0, "updateCount": 0, "catalogCount": 0}
             avail_breeds = snap["avail_breeds"]
             return self._send(
                 200,
@@ -356,10 +392,12 @@ class Handler(BaseHTTPRequestHandler):
                     "hasNorwegian": "norwegian" in avail_breeds,
                     "hasMaineCoon": "maine_coon" in avail_breeds,
                     "hasLid": snap["has_lid"],
-                    "loadedBreeds": [m["id"] for m in models if m["id"] != "base"],
+                    "loadedBreeds": [m["id"] for m in models if m["id"] != "base" and m.get("installed", True)],
                     "cachedBreeds": snap["cached_breeds"],
                     "loadedLids": snap["loaded_lids"],
                     "models": models,
+                    "downloadSummary": dl_summary,
+                    "downloadState": _download_mgr.snapshot(),
                     "maxChars": eng.MAX_CHARS,
                     "defaultWeightKg": eng.DEFAULT_WEIGHT_KG,
                     "minWeightKg": eng.MIN_WEIGHT_KG,
@@ -395,6 +433,12 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/api/models/delete":
             return eng._catalog_mod.handle_delete_model_post(self, sys.modules[__name__], eng, lic)
+
+        if path == "/api/models/download":
+            return model_downloads.handle_download_post(self, sys.modules[__name__], eng, _download_mgr)
+
+        if path == "/api/models/download/cancel":
+            return model_downloads.handle_download_cancel_post(self, _download_mgr)
 
         if path == "/api/checkout/create":
             try:

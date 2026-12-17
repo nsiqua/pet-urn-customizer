@@ -18,9 +18,11 @@ CODE_FILES = (
     "bambu_export.py",
     "licensing.py",
     "updater.py",
+    "model_downloads.py",
     "index.html",
     "requirements.txt",
     "models_manifest.json",
+    "breed_catalog.json",
     "Launch Pet Urn Customizer.bat",
     "scripts/bootstrap_and_run.ps1",
 )
@@ -77,6 +79,7 @@ def build_hotfix_zip(out_zip: Path = HOTFIX_ZIP) -> Path:
 def build_package(
     out_zip: Path = DIST_ZIP,
     include_live_stripe_config: bool = False,
+    allow_test_stripe_key: bool = False,
 ) -> Path:
     """Create the Licensee Windows ZIP bundle and verify no master or secret keys leak."""
     out_zip.parent.mkdir(parents=True, exist_ok=True)
@@ -101,16 +104,21 @@ def build_package(
                 raise FileNotFoundError(f"Missing required model file: {mname}")
             zf.write(msrc, arcname=f"{root_folder}/{mname}")
 
-        stripe_src = (
-            WORKSPACE_DIR / "stripe_config.json"
-            if include_live_stripe_config and (WORKSPACE_DIR / "stripe_config.json").is_file()
-            else WORKSPACE_DIR / "stripe_config.example.json"
-        )
+        if include_live_stripe_config:
+            stripe_src = WORKSPACE_DIR / "stripe_config.json"
+            if not stripe_src.is_file():
+                tmp_zip.unlink(missing_ok=True)
+                raise FileNotFoundError("Aborted packaging: stripe_config.json not found for --include-live-stripe-config.")
+        else:
+            stripe_src = WORKSPACE_DIR / "stripe_config.example.json"
         stripe_cfg = json.loads(stripe_src.read_text("utf-8"))
         stripe_key = str(stripe_cfg.get("stripe_api_key", "")).strip()
         if stripe_key.startswith(("sk_live_", "sk_test_")):
             tmp_zip.unlink(missing_ok=True)
             raise RuntimeError("Aborted packaging: full Stripe secret key (sk_*) must NEVER be distributed; use rk_live_.")
+        if include_live_stripe_config and stripe_key.startswith("rk_test_") and not allow_test_stripe_key:
+            tmp_zip.unlink(missing_ok=True)
+            raise RuntimeError("Aborted packaging: stripe_config.json contains rk_test_* (pass --allow-test-stripe-key to bundle test mode).")
         if not include_live_stripe_config and stripe_key.startswith(("rk_live_", "rk_test_")):
             tmp_zip.unlink(missing_ok=True)
             raise RuntimeError("Aborted packaging: stripe_config.example.json must not contain a real Stripe key.")
@@ -137,8 +145,16 @@ if __name__ == "__main__":
         action="store_true",
         help="Bundle your local stripe_config.json restricted key instead of the placeholder template.",
     )
+    parser.add_argument(
+        "--allow-test-stripe-key",
+        action="store_true",
+        help="Allow bundling an rk_test_* restricted key with --include-live-stripe-config.",
+    )
     args = parser.parse_args()
-    dest = build_package(include_live_stripe_config=args.include_live_stripe_config)
+    dest = build_package(
+        include_live_stripe_config=args.include_live_stripe_config,
+        allow_test_stripe_key=args.allow_test_stripe_key,
+    )
     print(f"Built {dest} ({dest.stat().st_size / 1e6:.1f} MB)")
     if HOTFIX_ZIP.is_file():
         print(f"Built {HOTFIX_ZIP} ({HOTFIX_ZIP.stat().st_size / 1e3:.1f} KB)")

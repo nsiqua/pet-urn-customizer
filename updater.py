@@ -8,12 +8,13 @@ import os
 import re
 import shutil
 import subprocess
+import threading
 import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 REPO_OWNER = "nsiqua"
 REPO_NAME = "pet-urn-customizer"
@@ -43,10 +44,16 @@ _COMMIT_SHA_RE = re.compile(r"^[0-9a-f]{7,40}$")
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 MAX_CODE_ZIP_BYTES = 50 * 1024 * 1024
 MAX_MODEL_PACK_BYTES = 500 * 1024 * 1024
+MAX_UNCOMPRESSED_PACK_BYTES = 1024 * 1024 * 1024
+DOWNLOAD_CHUNK_BYTES = 256 * 1024
 
 
 class UpdateError(ValueError):
     """Raised on unsafe update URLs, zip-slip attempts, or corrupted archives."""
+
+
+class DownloadCancelled(UpdateError):
+    """Raised when an active download is cancelled by the user."""
 
 
 def validate_github_url(url: str) -> str:
@@ -55,9 +62,17 @@ def validate_github_url(url: str) -> str:
     host = (parsed.hostname or "").lower()
     if parsed.scheme != "https" or parsed.username is not None or parsed.password is not None:
         raise UpdateError(f"Blocked unsafe update URL: {url}")
-    if parsed.port not in (None, 443) or host not in ALLOWED_GITHUB_HOSTS:
+    try:
+        port = parsed.port
+    except ValueError as exc:
+        raise UpdateError(f"Blocked invalid URL port: {url}") from exc
+    if port not in (None, 443) or host not in ALLOWED_GITHUB_HOSTS:
         raise UpdateError(f"Blocked untrusted update URL: {url}")
     path = parsed.path or "/"
+    decoded_path = urllib.parse.unquote(path)
+    for raw_p in (path, decoded_path):
+        if any(seg in (".", "..") for seg in raw_p.split("/")):
+            raise UpdateError(f"Blocked dot-segment update URL: {url}")
     if host == "github.com" and not path.startswith(f"/{REPO_OWNER}/{REPO_NAME}/"):
         raise UpdateError(f"Blocked outside GitHub repo URL: {url}")
     if host == "api.github.com" and not path.startswith(f"/repos/{REPO_OWNER}/{REPO_NAME}/"):
@@ -87,6 +102,148 @@ def _fetch_bytes(url: str, timeout: int = 8, max_bytes: int = MAX_CODE_ZIP_BYTES
     return data
 
 
+def download_file_verified(
+    url: str,
+    dest_part: Path,
+    expected_sha256: str,
+    *,
+    timeout: int = 30,
+    max_bytes: int = MAX_MODEL_PACK_BYTES,
+    on_progress: Callable[[int, int], None] | None = None,
+    cancel_event: threading.Event | None = None,
+) -> str:
+    """Stream an HTTPS GitHub URL to `dest_part`, enforce byte/cancel checks, and verify SHA-256."""
+    expected = str(expected_sha256 or "").lower().strip()
+    if not _SHA256_RE.match(expected):
+        raise UpdateError("Missing or invalid expected sha256 checksum.")
+    validate_github_url(url)
+    dest_part.parent.mkdir(parents=True, exist_ok=True)
+    req = urllib.request.Request(
+        url,
+        headers={"User-Agent": "PetUrnCustomizerUpdater/1.0", "Accept": "application/octet-stream"},
+    )
+    opener = urllib.request.build_opener(_SafeGitHubRedirectHandler())
+    hasher = hashlib.sha256()
+    total_read = 0
+    total_expected = 0
+    try:
+        with opener.open(req, timeout=timeout) as resp:
+            hdrs = getattr(resp, "headers", None)
+            if hdrs is not None:
+                raw_len = hdrs.get("Content-Length")
+                if raw_len is not None:
+                    try:
+                        total_expected = max(0, int(str(raw_len).strip()))
+                    except ValueError:
+                        total_expected = 0
+            if total_expected > max_bytes:
+                raise UpdateError(f"Download exceeded {max_bytes // (1024 * 1024)} MB safety limit.")
+            with dest_part.open("wb") as fh:
+                while True:
+                    if cancel_event is not None and cancel_event.is_set():
+                        raise DownloadCancelled("Download cancelled by user.")
+                    chunk = resp.read(DOWNLOAD_CHUNK_BYTES)
+                    if not chunk:
+                        break
+                    total_read += len(chunk)
+                    if total_read > max_bytes:
+                        raise UpdateError(f"Download exceeded {max_bytes // (1024 * 1024)} MB safety limit.")
+                    fh.write(chunk)
+                    hasher.update(chunk)
+                    if on_progress is not None:
+                        on_progress(total_read, total_expected or total_read)
+        if cancel_event is not None and cancel_event.is_set():
+            raise DownloadCancelled("Download cancelled by user.")
+        actual = hasher.hexdigest().lower()
+        if actual != expected:
+            raise UpdateError(f"SHA-256 mismatch: expected {expected[:12]}, got {actual[:12]}")
+        return actual
+    except BaseException:
+        dest_part.unlink(missing_ok=True)
+        raise
+
+
+def validate_stl_pack_filename(raw_name: str) -> str:
+    """Validate and return a safe single-segment `.stl` filename for a breed pack."""
+    parts = _validate_rel_segments(str(raw_name))
+    if len(parts) != 1:
+        raise UpdateError(f"Expected single STL filename, got: {raw_name}")
+    fname = parts[0]
+    low = fname.rstrip(". ").lower()
+    if not low.endswith(".stl") or low in PROTECTED_LOCAL_FILES_LOWER or low == "base with screw2.stl":
+        raise UpdateError(f"Refusing invalid target STL filename: {fname}")
+    return fname
+
+
+def extract_stl_pack_verified(
+    zip_path: Path,
+    workspace_dir: Path,
+    expected_files: list[str] | tuple[str, ...],
+) -> list[str]:
+    """Stream-extract strictly allowlisted `.stl` members from `zip_path` into `workspace_dir` atomically."""
+    if not expected_files:
+        raise UpdateError("Expected STL file list is empty.")
+    expected_map: dict[str, str] = {}
+    for raw_name in expected_files:
+        fname = validate_stl_pack_filename(str(raw_name))
+        expected_map[fname.lower()] = fname
+
+    if not zipfile.is_zipfile(zip_path):
+        raise UpdateError("Downloaded breed pack is not a valid ZIP archive.")
+
+    root_res = workspace_dir.resolve()
+    staged: list[tuple[Path, Path, str]] = []
+    try:
+        with zipfile.ZipFile(zip_path, "r") as zf:
+            members: dict[str, tuple[zipfile.ZipInfo, str]] = {}
+            declared_total = 0
+            for info in zf.infolist():
+                if info.is_dir():
+                    continue
+                parts = _validate_rel_segments(info.filename)
+                if len(parts) != 1:
+                    raise UpdateError(f"Blocked unexpected nested zip member: {info.filename}")
+                low = parts[0].lower()
+                if low not in expected_map:
+                    raise UpdateError(f"Blocked unexpected file in breed pack: {parts[0]}")
+                declared_total += max(0, int(info.file_size))
+                if declared_total > MAX_UNCOMPRESSED_PACK_BYTES:
+                    raise UpdateError("Uncompressed breed pack exceeded safety limit.")
+                members[low] = (info, expected_map[low])
+
+            if set(members.keys()) != set(expected_map.keys()):
+                missing = sorted(set(expected_map.keys()) - set(members.keys()))
+                raise UpdateError(f"Breed pack missing expected STL files: {', '.join(missing)}")
+
+            total_written = 0
+            for low, (info, target_name) in members.items():
+                dest = (workspace_dir / target_name).resolve()
+                if root_res not in dest.parents:
+                    raise UpdateError(f"Zip entry escapes workspace: {target_name}")
+                tmp = dest.with_name(f".{dest.name}.tmp")
+                with zf.open(info, "r") as src, tmp.open("wb") as out:
+                    while True:
+                        buf = src.read(1024 * 1024)
+                        if not buf:
+                            break
+                        total_written += len(buf)
+                        if total_written > MAX_UNCOMPRESSED_PACK_BYTES:
+                            raise UpdateError("Decompressed breed pack exceeded safety limit.")
+                        out.write(buf)
+                staged.append((tmp, dest, target_name))
+
+        for tmp, dest, _ in staged:
+            os.replace(tmp, dest)
+        return [item[2] for item in staged]
+    except BaseException:
+        for tmp, _, _ in staged:
+            tmp.unlink(missing_ok=True)
+        # Also sweep any unrecorded temp files matching expected_map in case error occurred mid-open
+        for target_name in expected_map.values():
+            (workspace_dir / f".{target_name}.tmp").unlink(missing_ok=True)
+        raise
+
+
 def _validate_rel_segments(rel_path: str) -> list[str]:
     rel = rel_path.replace("\\", "/").lstrip("/")
     if not rel or rel.endswith("/"):
@@ -95,8 +252,9 @@ def _validate_rel_segments(rel_path: str) -> list[str]:
         raise UpdateError(f"Blocked invalid Windows path characters: {rel_path}")
     parts = [p for p in rel.split("/") if p]
     for seg in parts:
-        stem = seg.split(".", 1)[0].lower()
-        if seg in (".", "..") or stem in _WIN_RESERVED_NAMES:
+        cleaned = seg.rstrip(". ")
+        stem = cleaned.split(".", 1)[0].lower()
+        if seg in (".", "..") or cleaned in (".", "..", "") or stem in _WIN_RESERVED_NAMES:
             raise UpdateError(f"Blocked unsafe zip path: {rel_path}")
     return parts
 
@@ -105,7 +263,7 @@ def _safe_extract_member(dest_root: Path, rel_path: str, data: bytes) -> Path | 
     parts = _validate_rel_segments(rel_path)
     if not parts:
         return None
-    if parts[-1].lower() in PROTECTED_LOCAL_FILES_LOWER:
+    if parts[-1].rstrip(". ").lower() in PROTECTED_LOCAL_FILES_LOWER:
         raise UpdateError(f"Refusing to overwrite protected local file: {parts[-1]}")
     target = (dest_root / Path(*parts)).resolve()
     root_res = dest_root.resolve()
@@ -122,7 +280,7 @@ def _should_skip_code_relpath(rel_path: str) -> bool:
     norm = rel_path.replace("\\", "/").strip("/")
     if not norm:
         return True
-    name_lower = norm.split("/")[-1].lower()
+    name_lower = norm.split("/")[-1].rstrip(". ").lower()
     lower = norm.lower()
     if name_lower in PROTECTED_LOCAL_FILES_LOWER or lower.endswith((".stl", ".3mf", ".tmp")):
         return True
@@ -202,8 +360,11 @@ def update_code_from_github(workspace_dir: Path, timeout: int = 6) -> dict[str, 
             if info.is_dir():
                 continue
             parts = info.filename.replace("\\", "/").split("/", 1)
-            rel = parts[1] if len(parts) == 2 else parts[0]
-            _validate_rel_segments(rel)
+            raw_rel = parts[1] if len(parts) == 2 else parts[0]
+            clean_parts = _validate_rel_segments(raw_rel)
+            if not clean_parts:
+                continue
+            rel = "/".join(clean_parts)
             if _should_skip_code_relpath(rel):
                 continue
             total_uncompressed += info.file_size
@@ -251,7 +412,6 @@ def sync_models_from_manifest(workspace_dir: Path, timeout: int = 30) -> dict[st
     if not isinstance(installed_models, dict):
         installed_models = {}
         state["installed_models"] = installed_models
-    state_changed = False
 
     for entry in entries:
         if not isinstance(entry, dict):
@@ -298,12 +458,10 @@ def sync_models_from_manifest(workspace_dir: Path, timeout: int = 30) -> dict[st
             for fname, stl_bytes in staged_stls:
                 _safe_extract_member(workspace_dir, fname, stl_bytes)
             installed_models[breed_id] = actual_sha
-            state_changed = True
+            _save_app_state(ver_path, state)
             downloaded.append(breed_id)
         except Exception as exc:
             errors.append(f"{breed_id}: {exc}")
-    if state_changed:
-        _save_app_state(ver_path, state)
     return {"downloaded": downloaded, "errors": errors}
 
 

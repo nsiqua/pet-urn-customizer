@@ -76,9 +76,26 @@
   .model-search:focus { outline:none; border-color:var(--accent); }
   .model-option-items { overflow-y:auto; padding:4px; flex:1; }
   .model-empty { padding:10px; font-size:12.5px; color:var(--muted); text-align:center; }
-  .model-option { padding:8px 10px; font-size:14px; border-radius:6px; cursor:pointer; color:var(--text); user-select:none; }
+  .model-option { padding:8px 10px; font-size:14px; border-radius:6px; cursor:pointer; color:var(--text); user-select:none;
+                  display:flex; justify-content:space-between; align-items:center; gap:8px; }
   .model-option:hover, .model-option.focused { background:#252b36; }
   .model-option[aria-selected="true"] { background:#203252; color:#fff; font-weight:600; }
+  .dl-pill { font-size:11px; padding:2px 7px; border-radius:999px; background:#232b3b; color:#8fb7ff; flex-shrink:0; font-weight:600; }
+  .dl-pill.update { background:#443419; color:#ffd479; }
+  .dl-bar { background:#181b21; border:1px solid #2e333e; border-radius:10px; padding:10px 12px; display:flex; flex-direction:column; gap:8px; margin-top:8px; }
+  .dl-bar[hidden], .dl-progress-wrap[hidden] { display:none; }
+  .dl-bar-top { display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; }
+  .dl-bar-text { font-size:12.5px; color:var(--text); line-height:1.35; flex:1 1 150px; }
+  .dl-bar-text.muted { color:var(--muted); }
+  .dl-bar-actions { display:flex; gap:6px; flex-shrink:0; }
+  .btn-dl-sm { padding:6px 10px; font-size:12px; border-radius:6px; font-weight:600; }
+  .btn-dl-primary { background:var(--accent); color:#fff; }
+  .btn-dl-secondary { background:#2a303c; color:var(--text); border:1px solid #3a4150; }
+  .btn-dl-cancel { background:#4c262b; color:#ffb4b4; border:1px solid #753941; }
+  .dl-progress-wrap { display:flex; flex-direction:column; gap:4px; }
+  .dl-progress-track { width:100%; height:7px; background:#0f1116; border-radius:999px; overflow:hidden; border:1px solid #262b36; }
+  .dl-progress-fill { height:100%; width:0%; background:var(--accent); transition:width .18s ease; }
+  .dl-progress-meta { display:flex; justify-content:space-between; font-size:11.5px; color:var(--muted); }
   .ctx-menu { position:fixed; z-index:100; min-width:210px; max-width:280px; background:#1b1f27; border:1px solid #3a404e;
               border-radius:9px; padding:5px; box-shadow:0 14px 32px rgba(0,0,0,.6); }
   .ctx-header { padding:6px 9px; font-size:11.5px; color:var(--muted); border-bottom:1px solid #2b303b; margin-bottom:4px;
@@ -144,6 +161,20 @@
       <option value="maine_coon">Maine Coon Cat Urn (Complete)</option>
       <option value="base">Blank Base Only (with Screw)</option>
     </select>
+    <div id="breedDownloadBar" class="dl-bar" hidden>
+      <div class="dl-bar-top">
+        <div id="dlBarText" class="dl-bar-text"></div>
+        <div class="dl-bar-actions">
+          <button type="button" id="downloadSingleBtn" class="btn-dl-sm btn-dl-primary" hidden>Download Breed</button>
+          <button type="button" id="downloadAllBtn" class="btn-dl-sm btn-dl-secondary" hidden>Download All</button>
+          <button type="button" id="cancelDownloadBtn" class="btn-dl-sm btn-dl-cancel" hidden>Cancel</button>
+        </div>
+      </div>
+      <div id="dlProgressWrap" class="dl-progress-wrap" hidden>
+        <div class="dl-progress-track"><div id="dlProgressFill" class="dl-progress-fill"></div></div>
+        <div class="dl-progress-meta"><span id="dlProgressPct">0%</span><span id="dlProgressBytes">0 / 0 MB</span></div>
+      </div>
+    </div>
   </div>
   <div class="slider-box">
     <div class="slider-head">
@@ -225,6 +256,9 @@ const confirmDeleteModal = $("confirmDeleteModal"), confirmDeleteLabel = $("conf
 const previewBtn = $("previewBtn"), downloadBothBtn = $("downloadBothBtn");
 const modeBar = $("modeBar"), modeMasterBtn = $("modeMasterBtn"), modeLicenseeBtn = $("modeLicenseeBtn"), stripeBadge = $("stripeBadge");
 const secondLabel = $("secondLabel"), secondReadout = $("secondReadout");
+const breedDownloadBar = $("breedDownloadBar"), dlBarText = $("dlBarText");
+const downloadSingleBtn = $("downloadSingleBtn"), downloadAllBtn = $("downloadAllBtn"), cancelDownloadBtn = $("cancelDownloadBtn");
+const dlProgressWrap = $("dlProgressWrap"), dlProgressFill = $("dlProgressFill"), dlProgressPct = $("dlProgressPct"), dlProgressBytes = $("dlProgressBytes");
 
 let mlPerKg = 44.0;
 let minWeightKg = 1.0;
@@ -324,6 +358,25 @@ const MODEL_SPECS = {
 let previewLoadedScale = null;
 let previewLoadedModel = null;
 const knownModelIds = new Set();
+let downloadSummary = { missingCount: 0, missingSizeBytes: 0, updateCount: 0, updateSizeBytes: 0, availableSizeBytes: 0, catalogCount: 0 };
+let downloadState = {
+  status: "idle", mode: "", currentModel: "", currentLabel: "",
+  bytesDownloaded: 0, bytesTotal: 0, completedCount: 0, totalCount: 0,
+  completedModels: [], errors: [], lastError: "",
+};
+let downloadActionInFlight = false;
+let cancelRequested = false;
+
+function isModelInstalled(id) {
+  if (!id || id === "base") return true;
+  const spec = MODEL_SPECS[id];
+  return !spec || spec.installed !== false;
+}
+function formatSize(bytes) {
+  const b = Number(bytes || 0);
+  if (b >= 1024 * 1024 * 1024) return `${(b / (1024 * 1024 * 1024)).toFixed(1)} GB`;
+  return `${Math.max(1, Math.round(b / (1024 * 1024)))} MB`;
+}
 
 function getSpec(model) {
   return MODEL_SPECS[model] || MODEL_SPECS.cat;
@@ -454,13 +507,14 @@ function setStatus(msg, state = "") {
 function busy(b) {
   previewBtn.disabled = downloadBothBtn.disabled = modeMasterBtn.disabled = modeLicenseeBtn.disabled = b;
   input.disabled = modelSelect.disabled = modelDropdownBtn.disabled = modelSearchInput.disabled = weightSlider.disabled = weightInput.disabled = b;
+  downloadSingleBtn.disabled = downloadAllBtn.disabled = b || downloadActionInFlight || downloadState.status === "downloading";
   for (const btn of categoryTabs.querySelectorAll(".cat-tab")) btn.disabled = b;
   if (b) { closeModelDropdown(); hideContextMenu(); }
 }
 input.addEventListener("input", () => { $("count").textContent = input.value.length; updateSliderReadout(false); });
 input.addEventListener("keydown", (e) => { if (e.key === "Enter") preview(); });
 weightSlider.addEventListener("input", () => updateSliderReadout(true));
-weightSlider.addEventListener("change", () => { if (input.value.trim()) preview(); });
+weightSlider.addEventListener("change", () => { if (input.value.trim() && isModelInstalled(modelSelect.value)) preview(); });
 weightInput.addEventListener("input", () => {
   const v = parseFloat(weightInput.value);
   if (Number.isFinite(v) && v >= minWeightKg && v <= maxWeightKg) {
@@ -477,13 +531,13 @@ window.addEventListener("pointerup", () => { setTimeout(() => { actionBtnPointer
 
 weightInput.addEventListener("change", () => {
   setWeightKg(weightInput.value, true);
-  if (!actionBtnPointerDown && input.value.trim()) preview();
+  if (!actionBtnPointerDown && input.value.trim() && isModelInstalled(modelSelect.value)) preview();
 });
 weightInput.addEventListener("keydown", (e) => {
   if (e.key === "Enter") {
     e.preventDefault();
     setWeightKg(weightInput.value, true);
-    if (input.value.trim()) preview();
+    if (input.value.trim() && isModelInstalled(modelSelect.value)) preview();
   }
 });
 const CATEGORY_ORDER = ["cat", "dog", "other", "base"];
@@ -559,7 +613,20 @@ function renderCategoryOptions() {
     divOpt.className = "model-option";
     divOpt.setAttribute("role", "option");
     divOpt.dataset.modelId = m.id;
-    divOpt.textContent = m.label;
+    const titleSpan = document.createElement("span");
+    titleSpan.textContent = m.label;
+    divOpt.appendChild(titleSpan);
+    if (m.installed === false && m.downloadSizeBytes > 0) {
+      const pill = document.createElement("span");
+      pill.className = "dl-pill";
+      pill.textContent = `↓ ${formatSize(m.downloadSizeBytes)}`;
+      divOpt.appendChild(pill);
+    } else if (m.updateAvailable) {
+      const pill = document.createElement("span");
+      pill.className = "dl-pill update";
+      pill.textContent = "Update";
+      divOpt.appendChild(pill);
+    }
     divOpt.addEventListener("click", () => { hideContextMenu(); selectModelById(m.id); });
     divOpt.addEventListener("contextmenu", (e) => {
       e.preventDefault();
@@ -634,7 +701,84 @@ function selectModelById(id) {
   closeModelDropdown();
   if (changed) {
     applyBreedTypicalWeight(id);
-    if (input.value.trim()) preview();
+    if (!isModelInstalled(id)) {
+      const sp = getSpec(id);
+      const sz = sp.downloadSizeBytes ? ` (~${formatSize(sp.downloadSizeBytes)})` : "";
+      setStatus(`${sp.label || id} is ready to download${sz} — click Download & Preview.`);
+    } else if (input.value.trim()) {
+      preview();
+    }
+  }
+  renderBreedDownloadBar();
+}
+
+function renderBreedDownloadBar() {
+  const curId = modelSelect.value;
+  const curSpec = MODEL_SPECS[curId] || {};
+  const curInstalled = isModelInstalled(curId);
+  const curUpdate = Boolean(curSpec.updateAvailable);
+  const curSize = Number(curSpec.downloadSizeBytes || 0);
+  previewBtn.textContent = curInstalled ? "Preview Model & Lid" : "Download & Preview";
+
+  if (downloadState && downloadState.status === "downloading") {
+    breedDownloadBar.hidden = false;
+    downloadSingleBtn.hidden = true;
+    downloadAllBtn.hidden = true;
+    cancelDownloadBtn.hidden = false;
+    cancelDownloadBtn.disabled = cancelRequested;
+    dlProgressWrap.hidden = false;
+    const total = Math.max(1, Number(downloadState.bytesTotal || 0));
+    const doneB = Math.min(total, Number(downloadState.bytesDownloaded || 0));
+    const pct = Math.min(100, Math.round((doneB / total) * 100));
+    dlProgressFill.style.width = `${pct}%`;
+    dlProgressPct.textContent = `${pct}%`;
+    dlProgressBytes.textContent = `${formatSize(doneB)} / ${formatSize(downloadState.bytesTotal || doneB)}`;
+    if (downloadState.mode === "all" && Number(downloadState.totalCount || 0) > 1) {
+      const idx = Math.min(downloadState.totalCount, Number(downloadState.completedCount || 0) + 1);
+      dlBarText.textContent = `Downloading ${idx}/${downloadState.totalCount}: ${downloadState.currentLabel || downloadState.currentModel}…`;
+    } else {
+      dlBarText.textContent = `Downloading ${downloadState.currentLabel || downloadState.currentModel}…`;
+    }
+    dlBarText.className = "dl-bar-text";
+    return;
+  }
+
+  cancelRequested = false;
+  cancelDownloadBtn.hidden = true;
+  dlProgressWrap.hidden = true;
+  const missingCount = Number(downloadSummary.missingCount || 0);
+  const availBytes = Number(downloadSummary.availableSizeBytes ?? downloadSummary.missingSizeBytes ?? 0);
+  const updateCount = Number(downloadSummary.updateCount || 0);
+  const totalAvail = missingCount + updateCount;
+  const actionDisabled = previewBtn.disabled || downloadActionInFlight;
+
+  if (!curInstalled || curUpdate) {
+    breedDownloadBar.hidden = false;
+    const szText = curSize > 0 ? ` (${formatSize(curSize)})` : "";
+    dlBarText.textContent = curUpdate
+      ? `Update available for ${curSpec.label || curId}${szText}`
+      : `${curSpec.label || curId} needs download${szText}`;
+    dlBarText.className = "dl-bar-text";
+    downloadSingleBtn.hidden = false;
+    downloadSingleBtn.textContent = curUpdate ? "Update Breed" : "Download Breed";
+    downloadSingleBtn.disabled = actionDisabled;
+    if (totalAvail > 1) {
+      downloadAllBtn.hidden = false;
+      downloadAllBtn.textContent = `Download All (${totalAvail}${availBytes > 0 ? ` · ${formatSize(availBytes)}` : ""})`;
+      downloadAllBtn.disabled = actionDisabled;
+    } else {
+      downloadAllBtn.hidden = true;
+    }
+  } else if (totalAvail > 0) {
+    breedDownloadBar.hidden = false;
+    dlBarText.textContent = `${totalAvail} more breed${totalAvail === 1 ? "" : "s"} available${availBytes > 0 ? ` (${formatSize(availBytes)})` : ""}`;
+    dlBarText.className = "dl-bar-text muted";
+    downloadSingleBtn.hidden = true;
+    downloadAllBtn.hidden = false;
+    downloadAllBtn.textContent = `Download All${availBytes > 0 ? ` (${formatSize(availBytes)})` : ""}`;
+    downloadAllBtn.disabled = actionDisabled;
+  } else {
+    breedDownloadBar.hidden = true;
   }
 }
 
@@ -645,7 +789,7 @@ function hideContextMenu() {
   ctxTargetModelId = "";
 }
 function showContextMenuForModel(modelId, label, clientX, clientY) {
-  if (!canRemoveModels() || modelDropdownBtn.disabled || !modelId || modelId === "base") return;
+  if (!canRemoveModels() || modelDropdownBtn.disabled || !modelId || modelId === "base" || !isModelInstalled(modelId)) return;
   ctxTargetModelId = modelId;
   ctxModelLabel.textContent = label || modelId;
   modelContextMenu.hidden = false;
@@ -712,7 +856,7 @@ modelDropdownBtn.addEventListener("click", () => {
 modelDropdownBtn.addEventListener("contextmenu", (e) => {
   e.preventDefault();
   const curId = modelSelect.value;
-  if (canRemoveModels() && curId && curId !== "base") {
+  if (canRemoveModels() && curId && curId !== "base" && isModelInstalled(curId)) {
     showContextMenuForModel(curId, modelDropdownLabel.textContent, e.clientX, e.clientY);
   }
 });
@@ -762,7 +906,140 @@ document.addEventListener("keydown", (e) => {
 modelSelect.addEventListener("change", () => {
   syncModelDropdownSelection();
   applyBreedTypicalWeight(modelSelect.value);
-  if (input.value.trim()) preview();
+  renderBreedDownloadBar();
+  if (input.value.trim() && isModelInstalled(modelSelect.value)) preview();
+});
+
+async function refreshStatusSnapshot() {
+  try {
+    const res = await fetch("/api/status", { cache: "no-store" });
+    if (!res.ok) return null;
+    const s = await res.json();
+    if (s.ready && !s.error) syncModelsFromStatus(s, false);
+    return s;
+  } catch {
+    return null;
+  }
+}
+
+async function pollDownloadUntilDone(targetModel = "") {
+  let lastCompletedCount = Number(downloadState.completedCount || 0);
+  while (true) {
+    const res = await fetch("/api/models/download/status", { cache: "no-store" });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    downloadState = await res.json();
+    if (Number(downloadState.completedCount || 0) > lastCompletedCount) {
+      lastCompletedCount = Number(downloadState.completedCount || 0);
+      await refreshStatusSnapshot();
+      if (targetModel && isModelInstalled(targetModel)) return true;
+    } else {
+      renderBreedDownloadBar();
+    }
+    if (downloadState.status !== "downloading") {
+      await refreshStatusSnapshot();
+      if (downloadState.status === "completed") {
+        if (targetModel && isModelInstalled(targetModel)) return true;
+        if (!targetModel) {
+          setStatus(`Downloaded ${downloadState.completedCount} breed model${downloadState.completedCount === 1 ? "" : "s"}.`, "ok");
+          return true;
+        }
+        return false;
+      }
+      if (downloadState.status === "cancelled") {
+        setStatus("Download cancelled.");
+        return false;
+      }
+      if (downloadState.status === "error") {
+        throw new Error(downloadState.lastError || (downloadState.errors && downloadState.errors[0]) || "Breed download failed.");
+      }
+      return isModelInstalled(targetModel);
+    }
+    await new Promise((r) => setTimeout(r, 400));
+  }
+}
+
+async function runBreedDownload({ model = "", all = false }) {
+  downloadActionInFlight = true;
+  downloadSingleBtn.disabled = downloadAllBtn.disabled = true;
+  try {
+    const res = await fetch("/api/models/download", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(all ? { all: true } : { model }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || "Could not start breed download.");
+    if (data.alreadyInstalled) {
+      await refreshStatusSnapshot();
+      return true;
+    }
+    if (data.state) {
+      downloadState = data.state;
+      renderBreedDownloadBar();
+    }
+    downloadActionInFlight = false;
+    return await pollDownloadUntilDone(all ? "" : model);
+  } finally {
+    downloadActionInFlight = false;
+    renderBreedDownloadBar();
+  }
+}
+
+async function ensureModelInstalledForAction(model) {
+  if (isModelInstalled(model)) return true;
+  busy(true);
+  try {
+    const ok = await runBreedDownload({ model });
+    if (!ok) {
+      busy(false);
+      return false;
+    }
+    return true;
+  } catch (e) {
+    setStatus(e.message, "err");
+    busy(false);
+    return false;
+  }
+}
+
+downloadSingleBtn.addEventListener("click", async () => {
+  const model = modelSelect.value;
+  if (!model || model === "base" || downloadActionInFlight) return;
+  try {
+    const ok = await runBreedDownload({ model });
+    if (ok) {
+      const sp = getSpec(model);
+      setStatus(`${sp.label || model} downloaded and ready.`, "ok");
+      if (input.value.trim() && !previewBtn.disabled) preview();
+    }
+  } catch (e) {
+    setStatus(e.message, "err");
+  }
+});
+
+downloadAllBtn.addEventListener("click", async () => {
+  if (downloadActionInFlight) return;
+  try {
+    await runBreedDownload({ all: true });
+  } catch (e) {
+    setStatus(e.message, "err");
+  }
+});
+
+cancelDownloadBtn.addEventListener("click", async () => {
+  cancelRequested = true;
+  cancelDownloadBtn.disabled = true;
+  try {
+    const res = await fetch("/api/models/download/cancel", { method: "POST" });
+    if (res.ok) {
+      downloadState = await res.json();
+      setStatus("Cancelling download…");
+    }
+  } catch (e) {
+    cancelRequested = false;
+    renderBreedDownloadBar();
+    setStatus(e.message, "err");
+  }
 });
 
 async function call(endpoint, extraBody = {}) {
@@ -793,6 +1070,11 @@ async function call(endpoint, extraBody = {}) {
 
 async function preview() {
   const model = modelSelect.value;
+  if (!input.value.trim() && !isModelInstalled(model)) {
+    setStatus("Please enter some text.", "err");
+    return;
+  }
+  if (!(await ensureModelInstalledForAction(model))) return;
   const { scale, wKg, capMl, spec } = computeSizing();
   busy(true); setStatus(`Building Model & Lid preview (${wKg.toFixed(1)} kg · ${Math.round(capMl)} mL)…`);
   try {
@@ -833,6 +1115,13 @@ async function download3mf(checkoutSessionId = "") {
 }
 
 async function handleDownloadClick() {
+  const text = input.value.trim();
+  const model = modelSelect.value;
+  if (!text) {
+    setStatus("Please enter some text.", "err");
+    return;
+  }
+  if (!(await ensureModelInstalledForAction(model))) return;
   if (appMode === "master") {
     await download3mf("");
     return;
@@ -841,14 +1130,8 @@ async function handleDownloadClick() {
     await download3mf(getMatchingPaidSessionId());
     return;
   }
-  const text = input.value.trim();
-  const model = modelSelect.value;
   const weightKg = parseFloat(weightSlider.value);
   const comm = computeCommissionEur(weightKg, model);
-  if (!text) {
-    setStatus("Please enter some text.", "err");
-    return;
-  }
   busy(true);
   setStatus(`Verifying printer export & opening checkout (€${comm.amountEur.toFixed(2)})…`);
   try {
@@ -940,6 +1223,8 @@ function syncModelsFromStatus(s, isInitial = false) {
   stripeTestMode = Boolean(s.stripeTestMode);
   if (Array.isArray(s.commissionTiers) && s.commissionTiers.length) commissionTiers = s.commissionTiers;
   if (Array.isArray(s.commissionOverrides)) commissionOverrides = s.commissionOverrides;
+  if (s.downloadSummary) downloadSummary = s.downloadSummary;
+  if (s.downloadState) downloadState = s.downloadState;
   syncReceiptsFromStatus(s.activePaidOrders);
   updateModeBarUI();
 
@@ -964,6 +1249,10 @@ function syncModelsFromStatus(s, isInitial = false) {
       ...(MODEL_SPECS[m.id] || {}),
       label: m.label,
       category: m.category,
+      installed: m.installed !== false,
+      downloadable: Boolean(m.downloadable),
+      downloadSizeBytes: Number(m.downloadSizeBytes || 0),
+      updateAvailable: Boolean(m.updateAvailable),
       origCapacityMl: m.origCapacityMl,
       origDiamMm: m.origDiamMm,
       origHeightMm: m.origHeightMm,
@@ -1008,11 +1297,12 @@ function syncModelsFromStatus(s, isInitial = false) {
     syncModelDropdownSelection();
     if (currentRemoved) {
       applyBreedTypicalWeight(modelSelect.value);
-      if (input.value.trim()) preview();
+      if (input.value.trim() && isModelInstalled(modelSelect.value)) preview();
     } else {
       updateSliderReadout(true);
     }
   }
+  renderBreedDownloadBar();
 }
 
 async function refreshCatalogAfterModeSwitch() {
@@ -1116,6 +1406,9 @@ let pollFailures = 0;
       isReady = true;
       syncModelsFromStatus(s, true);
       busy(false);
+      if (downloadState && downloadState.status === "downloading") {
+        pollDownloadUntilDone("").catch((e) => setStatus(e.message, "err"));
+      }
       const handledReturn = await handleStripeReturn();
       if (!handledReturn) {
         setStatus("Ready. Choose a model, adjust weight, enter a name, and click Preview Model & Lid.");
