@@ -171,9 +171,13 @@ class TestBambuExport(unittest.TestCase):
             synth_base = engraver.Base(base_stl, dach_stl, dach_stl, lid_stl, auto_discover=True)
             with mock.patch.object(engraver, "_base", synth_base), mock.patch.object(engraver, "get_base", return_value=synth_base):
                 bambu_export.preflight_verify_3mf_pipeline(engraver, "dachshund", "Norris 2022-2026", 6.0)
+                with mock.patch.object(engraver, "build_cutter", side_effect=AssertionError("build_cutter must not run for empty text")):
+                    bambu_export.preflight_verify_3mf_pipeline(engraver, "dachshund", "", 6.0)
                 with mock.patch.object(bambu_export, "_write_precompressed_zip_entry", side_effect=AttributeError("_for_archive")):
                     with self.assertRaises(AttributeError):
                         bambu_export.preflight_verify_3mf_pipeline(engraver, "dachshund", "Norris 2022-2026", 6.0)
+                    with self.assertRaises(AttributeError):
+                        bambu_export.preflight_verify_3mf_pipeline(engraver, "dachshund", "", 6.0)
 
         with mock.patch.object(bambu_export, "_XML_CHUNK_ROWS", 50):
             data = bambu_export.assemble_bambu_3mf(

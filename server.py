@@ -206,6 +206,10 @@ def _format_download_filename(
             return f"{prefix}_Lid_{w_tag}.{ext}"
         safe_name = eng.safe_filename_part(clean_name, "Lid")
         return f"{prefix}_Lid_{safe_name}_{w_tag}.{ext}"
+    if not clean_name.strip():
+        if export_mode == "model_and_lid":
+            return f"{prefix}_With_Lid_{w_tag}.{ext}"
+        return f"{prefix}_{w_tag}.{ext}"
     safe_name = eng.safe_filename_part(clean_name, "engraved")
     if export_mode == "model_and_lid":
         return f"{prefix}_With_Lid_{safe_name}_{w_tag}.{ext}"

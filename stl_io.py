@@ -514,7 +514,7 @@ def assemble_preview_stl(
         lid["records"], scale_factor=s, orig_center_xy=lid["center_xy"], target_center_xy=(lid_x, 0.0)
     )
     return parts_to_stl_bytes(
-        (urn_part, lid_part), f"Preview {model} + Lid: {text} ({sizing['weightKg']}kg)"
+        (urn_part, lid_part), f"Preview {model} + Lid: {text or 'Plain'} ({sizing['weightKg']}kg)"
     )
 
 
@@ -555,4 +555,9 @@ def assemble_full_export_stl(
         parts.append(
             scale_records(lid["records"], scale_factor=s, orig_center_xy=lid["center_xy"], target_center_xy=lid_xy)
         )
-    return parts_to_stl_bytes(parts, f"Engraved {model} ({export_mode}): {text} ({sizing['weightKg']}kg)")
+    header = (
+        f"Engraved {model} ({export_mode}): {text} ({sizing['weightKg']}kg)"
+        if text
+        else f"Plain {model} ({export_mode}) ({sizing['weightKg']}kg)"
+    )
+    return parts_to_stl_bytes(parts, header)

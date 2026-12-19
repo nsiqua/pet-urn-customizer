@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import http.client
+import io
 import json
 import math
 import struct
@@ -10,6 +11,7 @@ import tempfile
 import threading
 import types
 import unittest
+import zipfile
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
@@ -383,6 +385,38 @@ class TestEngraverMultiModelAndLid(unittest.TestCase):
             self.assertAlmostEqual(math.degrees(refreshed["front_angle"]), -47.5, delta=3.0)
         finally:
             synth.cat_models.pop("__temp_poodle", None)
+
+    def test_empty_and_whitespace_text_generates_plain_preview_stl_and_3mf(self) -> None:
+        self.assertEqual(engraver.normalise_text(""), "")
+        self.assertEqual(engraver.normalise_text("   \t "), "")
+
+        with mock.patch.object(engraver, "get_base", return_value=self.synth_base):
+            clean_prev, stl_prev, _ = engraver.engrave("", preview=True, model="scottish_fold", weight_kg=5.0)
+            self.assertEqual(clean_prev, "")
+            _assert_valid_binary_stl(self, stl_prev)
+            self.assertIn(b"Plain", stl_prev[:80])
+
+            clean_full, stl_full, _ = engraver.engrave(
+                "   ", preview=False, model="scottish_fold", weight_kg=5.0, export_mode="model_and_lid"
+            )
+            self.assertEqual(clean_full, "")
+            _assert_valid_binary_stl(self, stl_full)
+            self.assertIn(b"Plain", stl_full[:80])
+
+            clean_base, stl_base, _ = engraver.engrave(
+                "", preview=False, model="base", weight_kg=5.0, export_mode="model_only"
+            )
+            self.assertEqual(clean_base, "")
+            self.assertEqual(_assert_valid_binary_stl(self, stl_base), self.synth_base.n_base_tris)
+
+            clean_3mf, data_3mf, _ = engraver.engrave_bambu_3mf("", model="scottish_fold", weight_kg=5.0)
+            self.assertEqual(clean_3mf, "")
+            self.assertTrue(data_3mf.startswith(b"PK\x03\x04"))
+            with zipfile.ZipFile(io.BytesIO(data_3mf), "r") as zf:
+                self.assertIsNone(zf.testzip())
+                model_settings = zf.read("Metadata/model_settings.config").decode("utf-8")
+            self.assertIn("Scottish_Fold_Urn.stl", model_settings)
+            self.assertNotIn("Scottish_Fold_Urn_scottish_fold.stl", model_settings)
 
 
 class TestEngraverServerAPI(unittest.TestCase):
@@ -884,6 +918,42 @@ class TestEngraverServerAPI(unittest.TestCase):
             finally:
                 httpd.shutdown()
                 httpd.server_close()
+
+    def test_empty_text_preview_and_download_api_filenames(self) -> None:
+        synth = TestEngraverMultiModelAndLid.synth_base
+        with mock.patch.object(engraver, "_base", synth), mock.patch.object(
+            engraver, "get_base", return_value=synth
+        ), mock.patch.object(server, "_current_engraver", return_value=engraver):
+            code, hdrs, stl_prev = self._req(
+                "POST", "/api/preview", {"text": "", "model": "scottish_fold", "weightKg": 5.5}
+            )
+            self.assertEqual(code, 200)
+            self.assertEqual(hdrs.get("X-Text"), "")
+            _assert_valid_binary_stl(self, stl_prev)
+
+            code, hdrs, data_3mf = self._req(
+                "POST",
+                "/api/engrave",
+                {"text": "", "model": "scottish_fold", "weightKg": 5.5, "exportMode": "model_and_lid", "exportFormat": "3mf"},
+            )
+            self.assertEqual(code, 200)
+            self.assertEqual(hdrs.get("X-Text"), "")
+            self.assertEqual(hdrs.get("X-Filename"), "Scottish_Fold_Urn_With_Lid_5.5kg.3mf")
+            with zipfile.ZipFile(io.BytesIO(data_3mf), "r") as zf:
+                self.assertIsNone(zf.testzip())
+
+            code, hdrs, stl_only = self._req(
+                "POST",
+                "/api/engrave",
+                {"text": "   ", "model": "scottish_fold", "weightKg": 5.5, "exportMode": "model_only", "exportFormat": "stl"},
+            )
+            self.assertEqual(code, 200)
+            self.assertEqual(hdrs.get("X-Filename"), "Scottish_Fold_Urn_5.5kg.stl")
+            _assert_valid_binary_stl(self, stl_only)
+
+        html_text = (engraver.WORKSPACE_DIR / "index.html").read_text(encoding="utf-8")
+        self.assertNotIn("Please enter some text.", html_text)
+        self.assertIn("Engraving text (optional)", html_text)
 
 
 if __name__ == "__main__":

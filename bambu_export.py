@@ -554,7 +554,7 @@ def assemble_bambu_3mf(
     lid_comp, lid_crc, lid_ulen = _compress_object_xml(1, "000b0000-81cb-4c03-9d28-80fed5dfa1dc", lid_v, lid_tris)
     urn_comp, urn_crc, urn_ulen = _compress_object_xml(3, "000c0000-81cb-4c03-9d28-80fed5dfa1dc", urn_verts, all_tris)
 
-    urn_label = f"{urn_prefix}_{clean_text or model_id}.stl"
+    urn_label = f"{urn_prefix}_{clean_text}.stl" if clean_text else f"{urn_prefix}.stl"
     lid_label = f"{urn_prefix}_Lid.stl"
     model_settings_xml = _build_model_settings_xml(
         urn_name=urn_label,
@@ -620,10 +620,11 @@ def preflight_verify_3mf_pipeline(eng: Any, model: str, clean_text: str, weight_
     """Run a fast (<25 ms) end-to-end text-cutter + `.3mf` packaging self-test before Stripe checkout."""
     base, cat_spec, sizing = eng._resolve_model_sizing(model, "model_and_lid", weight_kg)
     base.get_lid_for_model(model)
-    front_angle = cat_spec["front_angle"] if cat_spec is not None else eng.FRONT_ANGLE
-    cutter = eng.build_cutter(clean_text, base, front_angle=front_angle, scale_factor=float(sizing["scale"]))
-    if cutter.num_tri() <= 0:
-        raise eng.EngraveError("Text outline produced no 3D geometry to engrave.")
+    if clean_text:
+        front_angle = cat_spec["front_angle"] if cat_spec is not None else eng.FRONT_ANGLE
+        cutter = eng.build_cutter(clean_text, base, front_angle=front_angle, scale_factor=float(sizing["scale"]))
+        if cutter.num_tri() <= 0:
+            raise eng.EngraveError("Text outline produced no 3D geometry to engrave.")
 
     probe_rec = np.zeros(2, dtype=STL_DTYPE)
     probe_rec["v"][0] = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]

@@ -123,7 +123,7 @@
 <aside>
   <div>
     <h1>Pet Urn Customizer</h1>
-    <p class="sub">Select a model, set your pet's live weight, enter a name, preview Urn + Lid in 3D, and download the ready-to-print Bambu Studio .3mf.</p>
+    <p class="sub">Select a model, set your pet's live weight, optionally enter a name, preview Urn + Lid in 3D, and download the ready-to-print Bambu Studio .3mf.</p>
   </div>
   <div id="modeBar" class="mode-bar">
     <span class="mode-label">Mode <span id="stripeBadge" class="mode-badge"></span></span>
@@ -198,8 +198,8 @@
     <div class="cap-dims" id="dimsReadout">Urn: Ø 74.6 × 109.0 mm · Lid: Ø 48.5 × 6.6 mm</div>
   </div>
   <div>
-    <label for="text">Engraving text</label>
-    <input type="text" id="text" maxlength="30" placeholder="Charlie" autocomplete="off">
+    <label for="text">Engraving text (optional)</label>
+    <input type="text" id="text" maxlength="30" placeholder="Charlie (optional)" autocomplete="off">
     <div class="count"><span id="count">0</span> / <span id="maxChars">30</span></div>
   </div>
   <button id="previewBtn">Preview Model &amp; Lid</button>
@@ -314,7 +314,7 @@ function syncReceiptsFromStatus(list) {
   try { localStorage.setItem(RECEIPTS_KEY, JSON.stringify(map)); } catch {}
 }
 function currentOrderKey() {
-  return `${modelSelect ? modelSelect.value : "cat"}|${clampWeightKg(weightSlider ? weightSlider.value : 4.5).toFixed(2)}|${(input ? input.value : "").trim()}`;
+  return `${modelSelect ? modelSelect.value : "cat"}|${clampWeightKg(weightSlider ? weightSlider.value : 4.5).toFixed(2)}|${(input ? input.value : "").trim().replace(/\s+/g, " ")}`;
 }
 function getMatchingPaidSessionId() {
   const rec = loadPaidReceipts()[currentOrderKey()];
@@ -511,10 +511,11 @@ function busy(b) {
   for (const btn of categoryTabs.querySelectorAll(".cat-tab")) btn.disabled = b;
   if (b) { closeModelDropdown(); hideContextMenu(); }
 }
+function shouldAutoPreview() { return Boolean(input.value.trim() || previewLoadedModel); }
 input.addEventListener("input", () => { $("count").textContent = input.value.length; updateSliderReadout(false); });
 input.addEventListener("keydown", (e) => { if (e.key === "Enter") preview(); });
 weightSlider.addEventListener("input", () => updateSliderReadout(true));
-weightSlider.addEventListener("change", () => { if (input.value.trim() && isModelInstalled(modelSelect.value)) preview(); });
+weightSlider.addEventListener("change", () => { if (shouldAutoPreview() && isModelInstalled(modelSelect.value)) preview(); });
 weightInput.addEventListener("input", () => {
   const v = parseFloat(weightInput.value);
   if (Number.isFinite(v) && v >= minWeightKg && v <= maxWeightKg) {
@@ -531,13 +532,13 @@ window.addEventListener("pointerup", () => { setTimeout(() => { actionBtnPointer
 
 weightInput.addEventListener("change", () => {
   setWeightKg(weightInput.value, true);
-  if (!actionBtnPointerDown && input.value.trim() && isModelInstalled(modelSelect.value)) preview();
+  if (!actionBtnPointerDown && shouldAutoPreview() && isModelInstalled(modelSelect.value)) preview();
 });
 weightInput.addEventListener("keydown", (e) => {
   if (e.key === "Enter") {
     e.preventDefault();
     setWeightKg(weightInput.value, true);
-    if (input.value.trim() && isModelInstalled(modelSelect.value)) preview();
+    if (shouldAutoPreview() && isModelInstalled(modelSelect.value)) preview();
   }
 });
 const CATEGORY_ORDER = ["cat", "dog", "other", "base"];
@@ -705,7 +706,7 @@ function selectModelById(id) {
       const sp = getSpec(id);
       const sz = sp.downloadSizeBytes ? ` (~${formatSize(sp.downloadSizeBytes)})` : "";
       setStatus(`${sp.label || id} is ready to download${sz} — click Download & Preview.`);
-    } else if (input.value.trim()) {
+    } else if (shouldAutoPreview()) {
       preview();
     }
   }
@@ -907,7 +908,7 @@ modelSelect.addEventListener("change", () => {
   syncModelDropdownSelection();
   applyBreedTypicalWeight(modelSelect.value);
   renderBreedDownloadBar();
-  if (input.value.trim() && isModelInstalled(modelSelect.value)) preview();
+  if (shouldAutoPreview() && isModelInstalled(modelSelect.value)) preview();
 });
 
 async function refreshStatusSnapshot() {
@@ -1010,7 +1011,7 @@ downloadSingleBtn.addEventListener("click", async () => {
     if (ok) {
       const sp = getSpec(model);
       setStatus(`${sp.label || model} downloaded and ready.`, "ok");
-      if (input.value.trim() && !previewBtn.disabled) preview();
+      if (shouldAutoPreview() && !previewBtn.disabled) preview();
     }
   } catch (e) {
     setStatus(e.message, "err");
@@ -1043,13 +1044,9 @@ cancelDownloadBtn.addEventListener("click", async () => {
 });
 
 async function call(endpoint, extraBody = {}) {
-  const text = input.value.trim();
+  const text = input.value.trim().replace(/\s+/g, " ");
   const model = modelSelect.value;
   const weightKg = parseFloat(weightSlider.value);
-  if (!text) {
-    setStatus("Please enter some text.", "err");
-    return null;
-  }
   const res = await fetch(endpoint, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -1070,10 +1067,6 @@ async function call(endpoint, extraBody = {}) {
 
 async function preview() {
   const model = modelSelect.value;
-  if (!input.value.trim() && !isModelInstalled(model)) {
-    setStatus("Please enter some text.", "err");
-    return;
-  }
   if (!(await ensureModelInstalledForAction(model))) return;
   const { scale, wKg, capMl, spec } = computeSizing();
   busy(true); setStatus(`Building Model & Lid preview (${wKg.toFixed(1)} kg · ${Math.round(capMl)} mL)…`);
@@ -1099,8 +1092,10 @@ async function download3mf(checkoutSessionId = "") {
     const res = await call("/api/engrave", { exportFormat: "3mf", checkoutSessionId });
     if (res) {
       const hdrName = res.headers.get("X-Filename");
-      const name = decodeURIComponent(res.headers.get("X-Text") || "engraved").replace(/ /g, "_");
-      const fileName = hdrName ? decodeURIComponent(hdrName) : `${model}_With_Lid_${name}_${wKg.toFixed(1)}kg.3mf`;
+      const rawName = decodeURIComponent(res.headers.get("X-Text") || "").replace(/ /g, "_");
+      const fileName = hdrName
+        ? decodeURIComponent(hdrName)
+        : (rawName ? `${model}_With_Lid_${rawName}_${wKg.toFixed(1)}kg.3mf` : `${model}_With_Lid_${wKg.toFixed(1)}kg.3mf`);
       const blob = await res.blob();
       const a = document.createElement("a");
       a.href = URL.createObjectURL(blob); a.download = fileName;
@@ -1115,12 +1110,8 @@ async function download3mf(checkoutSessionId = "") {
 }
 
 async function handleDownloadClick() {
-  const text = input.value.trim();
+  const text = input.value.trim().replace(/\s+/g, " ");
   const model = modelSelect.value;
-  if (!text) {
-    setStatus("Please enter some text.", "err");
-    return;
-  }
   if (!(await ensureModelInstalledForAction(model))) return;
   if (appMode === "master") {
     await download3mf("");
@@ -1291,13 +1282,13 @@ function syncModelsFromStatus(s, isInitial = false) {
     activateCategoryForModel(newlyAddedId);
     syncModelDropdownSelection();
     applyBreedTypicalWeight(newlyAddedId);
-    if (input.value.trim()) preview();
+    if (shouldAutoPreview()) preview();
   } else {
     activateCategoryForModel(modelSelect.value);
     syncModelDropdownSelection();
     if (currentRemoved) {
       applyBreedTypicalWeight(modelSelect.value);
-      if (input.value.trim() && isModelInstalled(modelSelect.value)) preview();
+      if (shouldAutoPreview() && isModelInstalled(modelSelect.value)) preview();
     } else {
       updateSliderReadout(true);
     }
@@ -1327,7 +1318,7 @@ async function handleStripeReturn() {
     if (saved) {
       if (saved.model && MODEL_SPECS[saved.model]) { modelSelect.value = saved.model; activateCategoryForModel(saved.model); syncModelDropdownSelection(); }
       if (saved.weightKg) setWeightKg(saved.weightKg, true);
-      if (saved.text) { input.value = saved.text; $("count").textContent = String(input.value.length); }
+      if (typeof saved.text === "string") { input.value = saved.text; $("count").textContent = String(input.value.length); }
     }
     setStatus("Payment cancelled — ready when you are.");
     return true;
@@ -1341,7 +1332,9 @@ async function handleStripeReturn() {
     if (!res.ok) throw new Error(info.error || "Could not verify Stripe session.");
     const mId = info.model || (saved && saved.model);
     const wKg = info.weightKg || (saved && saved.weightKg);
-    const txt = info.text || (saved && saved.text) || "";
+    const txt = typeof info.text === "string"
+      ? info.text
+      : (saved && typeof saved.text === "string" ? saved.text : "");
     if (mId && MODEL_SPECS[mId]) { modelSelect.value = mId; activateCategoryForModel(mId); syncModelDropdownSelection(); }
     if (wKg) setWeightKg(wKg, true);
     input.value = txt;
@@ -1411,7 +1404,7 @@ let pollFailures = 0;
       }
       const handledReturn = await handleStripeReturn();
       if (!handledReturn) {
-        setStatus("Ready. Choose a model, adjust weight, enter a name, and click Preview Model & Lid.");
+        setStatus("Ready. Choose a model, adjust weight, enter a name (optional), and click Preview Model & Lid.");
         input.focus();
       }
       return;

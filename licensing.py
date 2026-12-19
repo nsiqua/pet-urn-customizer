@@ -267,6 +267,7 @@ class LicenseManager:
         order_hash = compute_order_hash(model, weight_kg, clean_text)
         origin = origin_url.rstrip("/")
 
+        engrave_desc = f'Engraving: "{clean_text}"' if clean_text else "No engraving (plain base)"
         payload = {
             "mode": "payment",
             "line_items[0][quantity]": "1",
@@ -274,15 +275,16 @@ class LicenseManager:
             "line_items[0][price_data][unit_amount]": str(comm["amountCents"]),
             "line_items[0][price_data][product_data][name]": f"Pet Urn License — {model_label}",
             "line_items[0][price_data][product_data][description]": (
-                f'Engraving: "{clean_text}" · Weight: {float(weight_kg):g} kg ({comm["tierLabel"]})'
+                f'{engrave_desc} · Weight: {float(weight_kg):g} kg ({comm["tierLabel"]})'
             ),
             "metadata[order_hash]": order_hash,
             "metadata[model]": model,
             "metadata[weight_kg]": f"{round(float(weight_kg), 2):.2f}",
-            "metadata[text]": clean_text,
             "success_url": f"{origin}/?stripe_session_id={{CHECKOUT_SESSION_ID}}",
             "cancel_url": f"{origin}/?stripe_cancelled=1",
         }
+        if clean_text:
+            payload["metadata[text]"] = clean_text
         data = self._stripe_request("/v1/checkout/sessions", key, form_data=payload)
         session_id = str(data.get("id") or "")
         checkout_url = str(data.get("url") or "")
@@ -347,7 +349,7 @@ class LicenseManager:
         if expired:
             paid = False
         currency = str(data.get("currency") or "eur").lower()
-        if paid and model and text and currency == "eur":
+        if paid and model and currency == "eur":
             expected_hash = compute_order_hash(model, weight_kg, text)
             meta_hash = str(meta.get("order_hash") or "")
             comm_cents = int(self.commission_for_weight(weight_kg, model=model)["amountCents"])
@@ -393,11 +395,16 @@ class LicenseManager:
                 self._save_paid_cache(cache)
             out: list[tuple[int, dict[str, Any]]] = []
             for sid, rec in cache.items():
-                if not isinstance(rec, dict) or str(rec.get("status") or "paid") != "paid":
+                if (
+                    not isinstance(rec, dict)
+                    or str(rec.get("status") or "") != "paid"
+                    or str(rec.get("currency") or "").lower() != "eur"
+                    or not str(rec.get("orderHash") or "").strip()
+                ):
                     continue
-                m = str(rec.get("model") or "").strip()
-                t = str(rec.get("text") or "").strip()
-                if not m or not t:
+                m = str(rec.get("model") or "").strip().lower()
+                t = " ".join(str(rec.get("text") or "").split())
+                if not m:
                     continue
                 try:
                     w = round(float(rec.get("weightKg") or 4.5), 2)

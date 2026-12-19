@@ -705,6 +705,96 @@ class TestServerPaywallAnd3mfAPI(unittest.TestCase):
                 self.assertIn("24 hours", msg5)
                 self.assertIn("RuntimeError: boom disk full", err_log.read_text("utf-8"))
 
+    def test_empty_text_licensee_checkout_receipt_recovery_and_3mf_download(self) -> None:
+        empty_hash = licensing.compute_order_hash("dachshund", 6.0, "")
+        self.assertNotEqual(empty_hash, licensing.compute_order_hash("dachshund", 6.0, "Max"))
+
+        mgr_lic = licensing.LicenseManager(
+            workspace_dir=self.lic_root,
+            stripe_config_path=self.stripe_cfg,
+            master_key_path=self.master_key,
+            paid_sessions_path=self.paid_file,
+        )
+        captured_forms: list[dict[str, list[str]]] = []
+        now = int(time.time())
+
+        def _fake_urlopen(req, timeout=15):
+            if req.data is not None:
+                captured_forms.append(urllib.parse.parse_qs(req.data.decode("utf-8")))
+                return _FakeHttpResponse(200, {
+                    "id": "cs_test_PlainUrn1",
+                    "url": "https://checkout.stripe.com/c/pay/cs_test_PlainUrn1",
+                })
+            # Match real Stripe behavior: omitted/empty metadata key is absent
+            return _FakeHttpResponse(200, {
+                "id": "cs_test_PlainUrn1",
+                "status": "complete",
+                "payment_status": "paid",
+                "currency": "eur",
+                "amount_total": 322,
+                "created": now,
+                "metadata": {"order_hash": empty_hash, "model": "dachshund", "weight_kg": "6.00"},
+            })
+
+        with mock.patch.object(engraver, "_base", self.synth_base), \
+             mock.patch.object(engraver, "get_base", return_value=self.synth_base), \
+             mock.patch.object(server, "_current_engraver", return_value=engraver), \
+             mock.patch.object(server, "_license_mgr", mgr_lic):
+
+            with mock.patch("urllib.request.urlopen", side_effect=_fake_urlopen):
+                c_co, _, b_co = self._req("POST", "/api/checkout/create", {"text": "", "model": "dachshund", "weightKg": 6.0})
+                self.assertEqual(c_co, 200)
+                self.assertEqual(json.loads(b_co)["sessionId"], "cs_test_PlainUrn1")
+                form = captured_forms[0]
+                self.assertIn("No engraving (plain base)", form["line_items[0][price_data][product_data][description]"][0])
+                self.assertNotIn("metadata[text]", form)
+                self.assertEqual(form["metadata[order_hash]"], [empty_hash])
+
+                c_st, _, b_st = self._req("GET", "/api/checkout/session?session_id=cs_test_PlainUrn1")
+                self.assertEqual(c_st, 200)
+                st_data = json.loads(b_st)
+                self.assertTrue(st_data["paid"])
+                self.assertEqual(st_data["text"], "")
+
+            active = mgr_lic.active_paid_orders()
+            self.assertEqual(len(active), 1)
+            self.assertEqual(active[0]["orderKey"], "dachshund|6.00|")
+            self.assertEqual(active[0]["text"], "")
+
+            # Malformed cached receipt (missing status/currency/orderHash) must be ignored by active_paid_orders
+            raw_paid = json.loads(self.paid_file.read_text("utf-8"))
+            raw_paid["cs_test_Malformed"] = {
+                "sessionId": "cs_test_Malformed",
+                "model": "Dachshund",
+                "weightKg": 6.0,
+                "text": "",
+                "amountEur": 3.22,
+                "paidAt": now,
+            }
+            self.paid_file.write_text(json.dumps(raw_paid), encoding="utf-8")
+            self.assertEqual([o["sessionId"] for o in mgr_lic.active_paid_orders()], ["cs_test_PlainUrn1"])
+
+            with mock.patch("urllib.request.urlopen", side_effect=AssertionError("Should reuse 24h local receipt")):
+                reused = mgr_lic.find_reusable_paid_session("dachshund", 6.0, "")
+                self.assertIsNotNone(reused)
+                assert reused is not None
+                self.assertTrue(reused["alreadyPaid"])
+
+                c_dl, hdrs_dl, zbytes = self._req("POST", "/api/engrave", {
+                    "text": "", "model": "dachshund", "weightKg": 6.0,
+                    "exportMode": "model_and_lid", "exportFormat": "3mf", "checkoutSessionId": "cs_test_PlainUrn1",
+                })
+                self.assertEqual(c_dl, 200)
+                self.assertEqual(hdrs_dl.get("X-Filename"), "Dachshund_Urn_With_Lid_6kg.3mf")
+                with zipfile.ZipFile(io.BytesIO(zbytes), "r") as zf:
+                    self.assertIsNone(zf.testzip())
+
+                c_mismatch, _, _ = self._req("POST", "/api/engrave", {
+                    "text": "Max", "model": "dachshund", "weightKg": 6.0,
+                    "exportMode": "model_and_lid", "exportFormat": "3mf", "checkoutSessionId": "cs_test_PlainUrn1",
+                })
+                self.assertEqual(c_mismatch, 402)
+
 
 if __name__ == "__main__":
     unittest.main()

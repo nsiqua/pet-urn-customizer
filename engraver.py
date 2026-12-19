@@ -619,10 +619,10 @@ class Base:
 
 # ---------------------------------------------------------------- text cutter
 def normalise_text(text: str) -> str:
-    """Validate and normalize engraving text."""
+    """Validate and normalize optional engraving text (returns ``""`` when left blank)."""
     text = " ".join((text or "").split())
     if not text:
-        raise EngraveError("Please enter some text.")
+        return ""
     if len(text) > MAX_CHARS:
         raise EngraveError(f"Text is too long ({len(text)} characters, max {MAX_CHARS}).")
     missing = sorted({c for c in text if c != " " and ord(c) not in _CMAP})
@@ -731,9 +731,10 @@ def _cut_base_for_text(
     base, cat_spec, sizing = _resolve_model_sizing(model, export_mode, weight_kg)
     clean_text = normalise_text(text)
     front_angle = cat_spec["front_angle"] if cat_spec is not None else FRONT_ANGLE
-    cutter = build_cutter(clean_text, base, front_angle=front_angle, scale_factor=float(sizing["scale"]))
+    cutter = build_cutter(clean_text, base, front_angle=front_angle, scale_factor=float(sizing["scale"])) if clean_text else None
     with _LOCK:
-        base_rec = _manifold_to_records((base.preview if preview else base.manifold) - cutter)
+        man = base.preview if preview else base.manifold
+        base_rec = _manifold_to_records(man - cutter if cutter is not None else man)
     return base, cat_spec, sizing, clean_text, base_rec
 
 
@@ -744,7 +745,7 @@ def engrave(
     """Engrave custom text onto the selected urn/base and adaptively scale the matching lid."""
     if not preview and export_mode == "lid_only":
         base, _, sizing = _resolve_model_sizing(model, export_mode, weight_kg)
-        clean_text = normalise_text(text) if (text or "").strip() else ""
+        clean_text = normalise_text(text)
         lid = base.get_lid_for_model(model)
         lid_rec = scale_records(lid["records"], scale_factor=float(sizing["scale"]), orig_center_xy=lid["center_xy"], target_center_xy=(128.0, 128.0))
         return clean_text, records_to_stl_bytes(lid_rec, f"Scaled Lid ({model}): {sizing['weightKg']}kg"), sizing
