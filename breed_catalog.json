@@ -168,9 +168,9 @@
       "id": "dachshund",
       "label": "Dachshund Dog Urn (Complete)",
       "category": "dog",
-      "origCapacityMl": 139.5,
-      "origDiamMm": 120.64,
-      "origHeightMm": 124.25,
+      "origCapacityMl": 155.9,
+      "origDiamMm": 120.62,
+      "origHeightMm": 124.16,
       "lidOrigDiamMm": 64.61,
       "lidOrigHeightMm": 8.78,
       "typicalWeightKg": 9.5,
@@ -179,8 +179,8 @@
         "Dachshund_Lid.stl"
       ],
       "asset_url": "https://github.com/nsiqua/pet-urn-customizer/releases/download/models-v1/dachshund.zip",
-      "sha256": "6e72e49c08b61c9811fc90afd23dc77dac5c8ed29e0c73d0b598be4d42564070",
-      "size_bytes": 111631144
+      "sha256": "0a1a25be694696efdf16248c0d92664b8ca3f1bacb761d7f0a3db9f6d39e5e02",
+      "size_bytes": 111803198
     },
     {
       "id": "devon_rex",

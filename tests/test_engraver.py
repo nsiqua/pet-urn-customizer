@@ -93,6 +93,25 @@ def _build_synthetic_poodle_body_records(face_deg: float = -47.5) -> np.ndarray:
     return stl_io.manifold_to_records(poodle)
 
 
+def _build_synthetic_dachshund_body_records(face_deg: float = -61.0, lateral_offset_mm: float = -4.0) -> np.ndarray:
+    """Create a sloped-back, long-snout dog sculpture with asymmetric tail & optional lateral offset."""
+    rump = m3d.Manifold.sphere(22.0, circular_segments=24).translate([-24.0, 0.0, 22.0])
+    chest = m3d.Manifold.sphere(17.0, circular_segments=24).translate([14.0, 0.0, 42.0])
+    neck = m3d.Manifold.cylinder(30.0, 12.0, 10.5, circular_segments=24).translate([16.0, 0.0, 52.0])
+    head = m3d.Manifold.sphere(13.0, circular_segments=24).translate([18.0, 0.0, 92.0])
+    snout = m3d.Manifold.cylinder(26.0, 8.5, 5.5, circular_segments=20).rotate([0.0, 90.0, 0.0]).translate([22.0, 0.0, 88.0])
+    ear_l = m3d.Manifold.sphere(9.0, circular_segments=16).scale([0.9, 0.35, 1.9]).translate([14.0, -14.0, 82.0])
+    ear_r = m3d.Manifold.sphere(9.0, circular_segments=16).scale([0.9, 0.35, 1.9]).translate([14.0, +14.0, 82.0])
+    tail_asym = m3d.Manifold.sphere(10.0, circular_segments=16).translate([-32.0, +14.0, 16.0])
+    dach = (
+        (rump + chest + neck + head + snout + ear_l + ear_r + tail_asym)
+        .translate([0.0, lateral_offset_mm, 0.0])
+        .rotate([0.0, 0.0, face_deg])
+        .translate([128.0, 128.0, 10.0])
+    )
+    return stl_io.manifold_to_records(dach)
+
+
 class TestEngraverMultiModelAndLid(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
@@ -385,6 +404,22 @@ class TestEngraverMultiModelAndLid(unittest.TestCase):
             self.assertAlmostEqual(math.degrees(refreshed["front_angle"]), -47.5, delta=3.0)
         finally:
             synth.cat_models.pop("__temp_poodle", None)
+
+    def test_sloped_back_long_snout_dog_aligns_text_under_face_rotation_invariantly(self) -> None:
+        lateral_offset = -4.0
+        for target_deg in (-179.5, -61.0, 0.0, 37.5, 143.0, 179.5):
+            dach_rec = _build_synthetic_dachshund_body_records(
+                face_deg=target_deg, lateral_offset_mm=lateral_offset
+            )
+            _, face_deg, text_rad, front_angle = stl_io.detect_pet_symmetry(
+                dach_rec, r_outer=49.68, header_face_deg=target_deg + 45.0
+            )
+            exp_text_deg = target_deg + math.degrees(math.atan2(lateral_offset, 48.0))
+            face_err = (face_deg - target_deg + 180.0) % 360.0 - 180.0
+            text_err = (math.degrees(text_rad) - exp_text_deg + 180.0) % 360.0 - 180.0
+            self.assertAlmostEqual(face_err, 0.0, delta=2.0)
+            self.assertAlmostEqual(text_err, 0.0, delta=2.0)
+            self.assertAlmostEqual(math.degrees(front_angle), math.degrees(text_rad), delta=1e-6)
 
     def test_empty_and_whitespace_text_generates_plain_preview_stl_and_3mf(self) -> None:
         self.assertEqual(engraver.normalise_text(""), "")

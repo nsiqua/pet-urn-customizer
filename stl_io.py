@@ -298,9 +298,6 @@ def build_fallback_lid_records(diam_mm: float = 64.612, height_mm: float = 8.78)
     return manifold_to_records(disc)
 
 
-_SYMMETRY_TRI_KERNEL = np.array([1.0, 2.0, 3.0, 4.0, 3.0, 2.0, 1.0], dtype=np.float64) / 16.0
-
-
 def _sample_symmetry_points(body_records: np.ndarray) -> np.ndarray:
     n_tris = len(body_records)
     if n_tris <= 50_000:
@@ -312,89 +309,182 @@ def _sample_symmetry_points(body_records: np.ndarray) -> np.ndarray:
     return pts if bool(finite_mask.all()) else pts[finite_mask]
 
 
-def _polar_slice_envelopes(
-    pts: np.ndarray,
-    z_min_slice: float,
-    z_max_slice: float,
+def _extract_head_symmetry_slices(
+    pts_all: np.ndarray,
+    z_min: float,
     height: float,
-    px: float,
-    py: float,
-) -> tuple[np.ndarray, np.ndarray] | None:
-    z_edges = np.linspace(z_min_slice, z_max_slice + 1e-6, 17)
-    s_idx = np.clip(np.searchsorted(z_edges, pts[:, 2], side="right") - 1, 0, 15)
-    rows: list[np.ndarray] = []
-    weights: list[float] = []
-    for s in range(16):
-        mask = s_idx == s
-        if int(mask.sum()) < 8:
-            continue
-        sp = pts[mask, :2]
-        dx, dy = sp[:, 0] - px, sp[:, 1] - py
-        rr = np.hypot(dx, dy)
-        ab = np.floor(np.degrees(np.arctan2(dy, dx))).astype(np.int64) % 360
-        row_raw = np.zeros(360, dtype=np.float64)
-        np.maximum.at(row_raw, ab, rr)
-        if int((row_raw > 0.0).sum()) < 6:
-            continue
-        pad = np.r_[row_raw[-6:], row_raw, row_raw[:6]]
-        dil = np.maximum.reduce([pad[6 + d : 366 + d] for d in range(-2, 3)])
-        pad2 = np.r_[dil[-3:], dil, dil[:3]]
-        sm = np.convolve(pad2, _SYMMETRY_TRI_KERNEL, mode="valid")
-        aniso = float(np.percentile(sm, 95) - np.percentile(sm, 15))
-        if aniso > 1e-3 * height:
-            rows.append(sm)
-            weights.append(aniso)
-    if not rows:
+) -> tuple[list[np.ndarray], int, int, int]:
+    """Slice head + upper-neck band into horizontal XY cross-sections with adaptive binning."""
+    z_all = pts_all[:, 2]
+    band = pts_all[(z_all >= z_min + 0.60 * height) & (z_all <= z_min + 0.98 * height)]
+    if len(band) < 36:
+        band = pts_all[(z_all >= z_min + 0.48 * height) & (z_all <= z_min + 0.99 * height)]
+    if len(band) < 36:
+        band = pts_all
+
+    if len(band) >= 600:
+        n_slices, n_bins, min_slice_pts, min_bin_pts, min_bins_valid = 14, 12, 30, 3, 5
+    else:
+        n_slices, n_bins, min_slice_pts, min_bin_pts, min_bins_valid = 8, 8, 8, 2, 3
+
+    z0, z1 = float(band[:, 2].min()), float(band[:, 2].max())
+    z_edges = np.linspace(z0, z1 + 1e-6, n_slices + 1)
+    s_idx = np.clip(np.searchsorted(z_edges, band[:, 2], side="right") - 1, 0, n_slices - 1)
+    slices = [
+        band[s_idx == s, :2]
+        for s in range(n_slices)
+        if int((s_idx == s).sum()) >= min_slice_pts
+    ]
+    return slices, n_bins, min_bin_pts, min_bins_valid
+
+
+def _score_slice_symmetry(
+    sp: np.ndarray,
+    nv: np.ndarray,
+    uv: np.ndarray,
+    n_bins: int,
+    min_bin_pts: int,
+    min_bins_valid: int,
+    min_span: float,
+    clip_val: float,
+) -> tuple[float, float, float] | None:
+    """Return `(f_span, slice_midline, slice_deviation)` for one slice, or `None` if under-populated."""
+    fwd = sp @ nv
+    lat = sp @ uv
+    f0, f1 = float(fwd.min()), float(fwd.max())
+    f_span = f1 - f0
+    if f_span < min_span or float(lat.max() - lat.min()) < min_span:
         return None
-    g = np.asarray(rows, dtype=np.float64)
-    w = np.asarray(weights, dtype=np.float64)[:, None]
-    w /= w.sum()
-    return g, w
+    bi = np.clip(((fwd - f0) / (f_span + 1e-12) * n_bins).astype(np.int64), 0, n_bins - 1)
+    mids: list[float] = []
+    ws: list[float] = []
+    for b in range(n_bins):
+        bm = bi == b
+        if int(bm.sum()) < min_bin_pts:
+            continue
+        lb = lat[bm]
+        l_lo, l_hi = float(lb.min()), float(lb.max())
+        mids.append(0.5 * (l_lo + l_hi))
+        ws.append(max(min_span, l_hi - l_lo))
+    if len(mids) < min_bins_valid:
+        return None
+    mids_a = np.asarray(mids, dtype=np.float64)
+    l0_s = float(np.median(mids_a))
+    dev_s = float(np.average(np.minimum(np.abs(mids_a - l0_s), clip_val), weights=np.asarray(ws, dtype=np.float64)))
+    return f_span, l0_s, dev_s
 
 
-def _best_reflection_azimuth_deg(g: np.ndarray, w: np.ndarray, height: float) -> float:
-    idx_arange = np.arange(360, dtype=np.int64)
+def _evaluate_symmetry_plane_loss(
+    slices: list[np.ndarray],
+    phi_deg: float,
+    height: float,
+    n_bins: int,
+    min_bin_pts: int,
+    min_bins_valid: int,
+) -> tuple[float, float]:
+    """Return dimensionless bilateral midline loss (`math.inf` if invalid) and global offset."""
+    rad = math.radians(phi_deg)
+    nv = np.array([math.cos(rad), math.sin(rad)])
+    uv = np.array([-math.sin(rad), math.cos(rad)])
+    min_span = 0.015 * height
     clip_val = 0.15 * height
-    losses = np.empty(360, dtype=np.float64)
-    for k in range(360):
-        refl_idx = (k - 1 - idx_arange) % 360
-        diff = np.minimum(np.abs(g - g[:, refl_idx]), clip_val)
-        losses[k] = float((diff * w).mean(axis=1).sum())
-    losses_sm = 0.25 * np.roll(losses, 1) + 0.50 * losses + 0.25 * np.roll(losses, -1)
-    return 0.5 * int(np.argmin(losses_sm))
+    results = [
+        res
+        for sp in slices
+        if (res := _score_slice_symmetry(sp, nv, uv, n_bins, min_bin_pts, min_bins_valid, min_span, clip_val))
+        is not None
+    ]
+    if not results:
+        return math.inf, 0.0
+    ws_t = np.asarray([r[0] for r in results], dtype=np.float64)
+    mids_t = np.asarray([r[1] for r in results], dtype=np.float64)
+    devs_t = np.asarray([r[2] for r in results], dtype=np.float64)
+    l_global = float(np.median(mids_t))
+    within = float(np.average(devs_t, weights=ws_t))
+    across = float(np.average(np.minimum(np.abs(mids_t - l_global), clip_val), weights=ws_t))
+    return (within + 0.6 * across) / height, l_global
 
 
-def _front_ray_text_deg(
+def _search_symmetry_azimuth(
+    slices: list[np.ndarray],
+    height: float,
+    n_bins: int,
+    min_bin_pts: int,
+    min_bins_valid: int,
+) -> tuple[float, float] | None:
+    """Coarse-to-fine search in [0, 180) deg with validity-masked neighbor smoothing."""
+    coarse_phis = np.arange(0.0, 180.0, 2.0)
+    coarse_vals = np.array(
+        [
+            _evaluate_symmetry_plane_loss(slices, float(p), height, n_bins, min_bin_pts, min_bins_valid)[0]
+            for p in coarse_phis
+        ],
+        dtype=np.float64,
+    )
+    valid = np.isfinite(coarse_vals)
+    if not bool(valid.any()):
+        return None
+    safe_v = np.where(valid, coarse_vals, 0.0)
+    w_prev = 0.25 * np.roll(valid, 1)
+    w_curr = 0.50 * valid
+    w_next = 0.25 * np.roll(valid, -1)
+    w_sum = w_prev + w_curr + w_next
+    smoothed = np.where(
+        valid,
+        (w_prev * np.roll(safe_v, 1) + w_curr * safe_v + w_next * np.roll(safe_v, -1)) / np.maximum(w_sum, 1e-12),
+        math.inf,
+    )
+    best_phi = float(coarse_phis[int(np.argmin(smoothed))])
+    best_loss, best_l0 = _evaluate_symmetry_plane_loss(
+        slices, best_phi, height, n_bins, min_bin_pts, min_bins_valid
+    )
+    for p in np.linspace(best_phi - 3.0, best_phi + 3.0, 25):
+        cand = float(p % 180.0)
+        loss, l0 = _evaluate_symmetry_plane_loss(slices, cand, height, n_bins, min_bin_pts, min_bins_valid)
+        if loss < best_loss:
+            best_loss, best_phi, best_l0 = loss, cand, l0
+    return best_phi, best_l0
+
+
+def _disambiguate_front_basis(
+    pts_all: np.ndarray,
+    z_min: float,
+    height: float,
+    best_phi_deg: float,
+    best_l0: float,
+) -> tuple[np.ndarray, np.ndarray, float, float]:
+    """Orient symmetry plane normal toward the protruding snout/face."""
+    z_all = pts_all[:, 2]
+    rad = math.radians(best_phi_deg)
+    nv = np.array([math.cos(rad), math.sin(rad)])
+    uv = np.array([-math.sin(rad), math.cos(rad)])
+    head_band = pts_all[(z_all >= z_min + 0.52 * height) & (z_all <= z_min + 0.90 * height), :2]
+    if len(head_band) < 8:
+        head_band = pts_all[:, :2]
+    proj = head_band @ nv
+    if float(np.percentile(proj, 99.5)) < float(np.percentile(-proj, 99.5)):
+        nv, uv, best_l0 = -nv, -uv, -best_l0
+    return nv, uv, best_l0, math.degrees(math.atan2(nv[1], nv[0]))
+
+
+def _project_face_ray_to_base_deg(
     pts_all: np.ndarray,
     z_min: float,
     height: float,
     nv: np.ndarray,
     uv: np.ndarray,
-    px: float,
-    py: float,
+    l0: float,
     r_outer: float,
     face_deg: float,
 ) -> float:
-    torso_mid_f = float(np.median(pts_all[:, :2] @ nv))
+    """Project head symmetry midline onto the base rim accounting for snout-overhang parallax."""
     z_all = pts_all[:, 2]
-    front_pts = pts_all[(z_all >= z_min + 0.04 * height) & (z_all <= z_min + 0.90 * height)]
-    front_pts = front_pts[(front_pts[:, :2] @ nv) >= torso_mid_f]
-    if len(front_pts) >= 24:
-        fz_edges = np.linspace(float(front_pts[:, 2].min()), float(front_pts[:, 2].max()) + 1e-6, 13)
-        f_idx = np.clip(np.searchsorted(fz_edges, front_pts[:, 2], side="right") - 1, 0, 11)
-        fl = front_pts[:, :2] @ uv
-        d_slices = [
-            0.5 * float(fl[f_idx == s].min() + fl[f_idx == s].max())
-            for s in range(12)
-            if int((f_idx == s).sum()) >= 6
-        ]
-        d_mm = float(np.median(d_slices)) if d_slices else float(px * uv[0] + py * uv[1])
-    else:
-        d_mm = float(px * uv[0] + py * uv[1])
-
-    if abs(d_mm) < r_outer * 0.95:
-        t_hit = math.sqrt(max(0.0, r_outer * r_outer - d_mm * d_mm))
-        hit = d_mm * uv + t_hit * nv
+    snout_band = pts_all[(z_all >= z_min + 0.65 * height) & (z_all <= z_min + 0.90 * height), :2]
+    sn_fwd = float(np.percentile(snout_band @ nv, 98.5)) if len(snout_band) >= 8 else float(r_outer)
+    r_eff = max(float(r_outer), sn_fwd)
+    if abs(l0) < r_eff * 0.95:
+        t_hit = math.sqrt(max(0.0, r_eff * r_eff - l0 * l0))
+        hit = l0 * uv + t_hit * nv
         return math.degrees(math.atan2(hit[1], hit[0]))
     return face_deg
 
@@ -405,7 +495,7 @@ def solve_pet_bilateral_symmetry(
     center_xy: tuple[float, float] | None = (128.0, 128.0),
     fallback_face_deg: float = 0.0,
 ) -> tuple[float, float, float]:
-    """Return `(z_max, face_deg, text_deg)` from 3D bilateral reflection symmetry + snout disambiguation."""
+    """Return `(z_max, face_deg, text_deg)` via rotation-invariant bilateral midline-plane symmetry."""
     if len(body_records) < 10:
         return 0.0, float(fallback_face_deg), float(fallback_face_deg)
     pts_all = _sample_symmetry_points(body_records)
@@ -420,50 +510,22 @@ def solve_pet_bilateral_symmetry(
     if center_xy is None:
         low = pts_all[z_all <= z_min + 0.45 * height, :2]
         ref_xy = low if len(low) >= 12 else pts_all[:, :2]
-        cx = 0.5 * float(ref_xy[:, 0].min() + ref_xy[:, 0].max())
-        cy = 0.5 * float(ref_xy[:, 1].min() + ref_xy[:, 1].max())
+        cx, cy = 0.5 * float(ref_xy[:, 0].min() + ref_xy[:, 0].max()), 0.5 * float(ref_xy[:, 1].min() + ref_xy[:, 1].max())
     else:
         cx, cy = float(center_xy[0]), float(center_xy[1])
     pts_all[:, 0] -= cx
     pts_all[:, 1] -= cy
 
-    up = pts_all[(z_all >= z_min + 0.48 * height) & (z_all <= z_min + 0.99 * height)]
-    if len(up) < 36:
-        up = pts_all
-
-    z_up_min, z_up_max = float(up[:, 2].min()), float(up[:, 2].max())
-    z_edges = np.linspace(z_up_min, z_up_max + 1e-6, 17)
-    s_idx = np.clip(np.searchsorted(z_edges, up[:, 2], side="right") - 1, 0, 15)
-    piv_xs, piv_ys = [], []
-    for s in range(16):
-        mask = s_idx == s
-        if int(mask.sum()) >= 8:
-            piv_xs.append(0.5 * float(up[mask, 0].min() + up[mask, 0].max()))
-            piv_ys.append(0.5 * float(up[mask, 1].min() + up[mask, 1].max()))
-    px = float(np.median(piv_xs)) if piv_xs else 0.0
-    py = float(np.median(piv_ys)) if piv_ys else 0.0
-
-    env = _polar_slice_envelopes(up, z_up_min, z_up_max, height, px, py)
-    if env is None:
+    slices, n_bins, min_bin_pts, min_bins_valid = _extract_head_symmetry_slices(pts_all, z_min, height)
+    if not slices:
         return z_max, float(fallback_face_deg), float(fallback_face_deg)
-    best_phi_deg = _best_reflection_azimuth_deg(env[0], env[1], height)
-
-    rad = math.radians(best_phi_deg)
-    nv = np.array([math.cos(rad), math.sin(rad)])
-    uv = np.array([-math.sin(rad), math.cos(rad)])
-
-    head_band = pts_all[(z_all >= z_min + 0.52 * height) & (z_all <= z_min + 0.90 * height), :2]
-    if len(head_band) < 8:
-        head_band = up[:, :2]
-    proj = head_band @ nv
-    if float(np.percentile(proj, 99.5)) < float(np.percentile(-proj, 99.5)):
-        nv, uv = -nv, -uv
-
-    face_deg = math.degrees(math.atan2(nv[1], nv[0]))
+    best = _search_symmetry_azimuth(slices, height, n_bins, min_bin_pts, min_bins_valid)
+    if best is None:
+        return z_max, float(fallback_face_deg), float(fallback_face_deg)
+    nv, uv, best_l0, face_deg = _disambiguate_front_basis(pts_all, z_min, height, best[0], best[1])
     if r_outer is None or r_outer <= 0.0:
         return z_max, face_deg, face_deg
-    text_deg = _front_ray_text_deg(pts_all, z_min, height, nv, uv, px, py, r_outer, face_deg)
-    return z_max, face_deg, text_deg
+    return z_max, face_deg, _project_face_ray_to_base_deg(pts_all, z_min, height, nv, uv, best_l0, r_outer, face_deg)
 
 
 def detect_pet_symmetry(
