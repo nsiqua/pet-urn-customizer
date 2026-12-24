@@ -1,16 +1,22 @@
 :root {
   color-scheme: dark;
-  --accent: #4f8cff;
-  --accent-text: #86b2ff;
-  --line: #3a4150;
-  --muted: #b1b8c6;
+  --accent: #f5ce60;
+  --on-accent: #211904;
+  --accent-soft: #f5ce601a;
+  --panel: #222221;
+  --field: #141413;
+  --control-line: #625f56;
+  --gold-fill: linear-gradient(110deg, #efb742, #ffeb91 52%, var(--accent));
+  --accent-text: #ffe38b;
+  --line: #41403b;
+  --muted: #c1beb4;
   --pad: clamp(18px, 2vw, 34px);
   font:
     16px "Segoe UI",
     Arial,
     sans-serif;
-  color: #e8e8ea;
-  background: #16181d;
+  color: #f4f2ec;
+  background: #191918;
 }
 * {
   box-sizing: border-box;
@@ -48,7 +54,7 @@ button {
   transition: background 0.15s;
 }
 button:hover:enabled {
-  background: #ffffff12;
+  background: var(--accent-soft);
 }
 button:disabled {
   cursor: default;
@@ -83,7 +89,7 @@ aside,
 }
 aside {
   border-right: 1px solid var(--line);
-  background: #20232a;
+  background: var(--panel);
   z-index: 1;
 }
 h1,
@@ -100,9 +106,21 @@ h1 {
   letter-spacing: -0.04em;
   line-height: 1.1;
 }
-h1 svg {
+h1 img {
+  width: clamp(54px, 4.6vw, 74px);
+  flex: none;
+  border-radius: 50%;
+  background: black;
+  clip-path: circle(48.5%);
+}
+h1 small {
+  display: block;
+  margin-bottom: 5px;
   color: var(--accent-text);
-  height: 1.5em;
+  font-size: clamp(11px, 0.85vw, 14px);
+  font-weight: 600;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
 }
 h2,
 #back {
@@ -120,7 +138,7 @@ h2,
 #results {
   overflow: auto;
   scrollbar-width: thin;
-  scrollbar-color: #495265 transparent;
+  scrollbar-color: var(--control-line) transparent;
   min-height: 0;
   padding: 0 var(--pad);
 }
@@ -151,7 +169,7 @@ section + section {
   min-height: 74px;
 }
 #modelDropdownBtn:hover {
-  background: #4f8cff18;
+  background: var(--accent-soft);
 }
 #modelDropdownBtn svg,
 .result svg {
@@ -179,8 +197,8 @@ footer {
 #tools,
 #fullscreen,
 #message {
-  background: #16181def;
-  border: 1px solid #3a4150;
+  background: #191918ef;
+  border: 1px solid var(--line);
   border-radius: 11px;
   box-shadow: 0 2px 10px #0002;
 }
@@ -195,7 +213,7 @@ footer {
 .seg [aria-pressed="true"],
 .seg [aria-pressed="true"]:hover {
   background: var(--accent);
-  color: #080f1e;
+  color: var(--on-accent);
 }
 #units button {
   font-size: 15px;
@@ -228,7 +246,7 @@ footer {
   padding: 10px 8px;
   border-radius: 8px;
   border: 1px solid var(--line);
-  background: #121419;
+  background: var(--field);
   overflow-wrap: anywhere;
 }
 .weight-summary dt {
@@ -280,7 +298,7 @@ footer {
 }
 .weight button {
   flex-shrink: 0;
-  border: 1px solid #495265;
+  border: 1px solid var(--control-line);
   width: 39px;
   height: 37px;
   font-size: 16px;
@@ -295,7 +313,7 @@ footer {
 }
 #range::-webkit-slider-runnable-track {
   height: 5px;
-  background: linear-gradient(90deg, var(--accent) var(--pct), #495265 var(--pct));
+  background: linear-gradient(90deg, var(--accent) var(--pct), var(--control-line) var(--pct));
   border-radius: 6px;
 }
 #range::-webkit-slider-thumb {
@@ -307,16 +325,39 @@ footer {
   background: var(--accent);
   box-shadow: 0 1px 5px #0006;
 }
-.field,
-select {
+.field {
   height: clamp(42px, 5.45vh, 58px);
   width: 100%;
-  border: 1px solid #495265;
+  border: 1px solid var(--control-line);
   border-radius: 8px;
-  background: #121419;
+  background: var(--field);
   padding: 0 14px;
   font-size: 18px;
   gap: 10px;
+}
+#fontChoice {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 14px;
+}
+#font {
+  width: fit-content;
+  field-sizing: content;
+  max-width: 100%;
+  min-height: 32px;
+  padding: 0 4px;
+  border-radius: 6px;
+  color: var(--accent-text);
+  font-weight: 600;
+}
+#font:hover {
+  background: var(--accent-soft);
+}
+#font option {
+  background: var(--panel);
+  color: var(--accent-text);
 }
 .field input {
   flex: 1;
@@ -366,8 +407,8 @@ select {
 }
 #export {
   width: 100%;
-  background: var(--accent);
-  color: #080f1e;
+  background: var(--gold-fill);
+  color: var(--on-accent);
   padding: 11px;
   font-size: clamp(15px, 1.15vw, 18px);
   line-height: 1.25;
@@ -422,7 +463,7 @@ select {
 .result[aria-pressed="true"] {
   outline: 1px solid var(--accent);
   outline-offset: -1px;
-  background: #4f8cff18;
+  background: var(--accent-soft);
   border-radius: 10px;
 }
 .result[aria-pressed="true"] svg {
@@ -433,16 +474,16 @@ select {
   flex-direction: column;
   min-width: 0;
   min-height: 0;
-  background: #2a2d34;
+  background: #2b2b2b;
 }
 #scene {
   flex: 1;
   min-height: 0;
   position: relative;
-  background: radial-gradient(ellipse 72% 66% at 49% 72%, #686e7a, #434954 48%, #2a2d34 85%, #23262e);
+  background: radial-gradient(ellipse 72% 66% at 49% 72%, #747472, #494948 48%, #2b2b2b 85%, #242424);
 }
 #scene.print {
-  background: radial-gradient(ellipse, #434954, #20232a);
+  background: radial-gradient(ellipse, #494948, var(--panel));
 }
 canvas {
   width: 100%;
@@ -500,7 +541,7 @@ canvas {
 }
 footer {
   border-top: 1px solid var(--line);
-  background: #20232a;
+  background: var(--panel);
   padding: clamp(14px, 2.5vh, 26px) 0;
   color: var(--muted);
   font-size: clamp(13px, 1.05vw, 18px);
@@ -679,7 +720,7 @@ footer b {
 }
 #modelSearchInput::placeholder,
 #text::placeholder {
-  color: #adb5c4;
+  color: var(--muted);
 }
 #breedDownloadBar {
   display: grid;
@@ -691,7 +732,7 @@ footer b {
 }
 #breedDownloadBar button, .updateModel {
   padding: 8px;
-  background: #4f8cff18;
+  background: var(--accent-soft);
   color: var(--accent-text);
   font-size: 14px;
 }
@@ -701,7 +742,7 @@ dialog {
   max-width: min(400px, 90vw);
   border: 1px solid var(--line);
   border-radius: 12px;
-  background: #20232a;
+  background: var(--panel);
   color: inherit;
 }
 dialog::backdrop { background: #0008; }

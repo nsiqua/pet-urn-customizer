@@ -391,6 +391,7 @@ function queue(delay = 420) {
   clearTimeout(timer);
   clearTimeout(detailTimer);
   $("count").textContent = text.value.length + " / " + config.maxChars;
+  $("fontChoice").hidden = !text.value.trim() || font.options.length < 2;
   dimensions();
   updateExport();
   instructions();

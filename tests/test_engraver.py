@@ -1156,7 +1156,7 @@ class TestEngraverServerAPI(unittest.TestCase):
 
         html_text = (engraver.WORKSPACE_DIR / "index.html").read_text(encoding="utf-8")
         self.assertNotIn("Please enter some text.", html_text)
-        self.assertIn("Engraving text (optional)", html_text)
+        self.assertIn('<label for="text">Engraving text</label>', html_text)
 
 
 if __name__ == "__main__":
