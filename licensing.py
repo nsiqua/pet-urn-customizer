@@ -70,9 +70,11 @@ def compute_commission_eur(
     }
 
 
-def compute_order_hash(model: str, weight_kg: float, clean_text: str) -> str:
+def compute_order_hash(model: str, weight_kg: float, clean_text: str, font: str = "Arial") -> str:
     """Compute a deterministic SHA-256 fingerprint binding a Stripe payment to `(model, weight, text)`."""
     canonical = f"{str(model).strip().lower()}|{round(float(weight_kg), 2):.2f}|{clean_text.strip()}"
+    if font != "Arial":  # Preserve existing Arial receipts.
+        canonical = f"font:{font}|{canonical}"
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
@@ -259,12 +261,13 @@ class LicenseManager:
         weight_kg: float,
         clean_text: str,
         origin_url: str,
+        font: str = "Arial",
     ) -> dict[str, Any]:
         """Create a Stripe Hosted Checkout Session for the exact EUR commission & order."""
         key, cfg = self._require_stripe_key()
         tiers = self._resolve_effective_tiers(cfg)
         comm = compute_commission_eur(weight_kg, tiers, model=model)
-        order_hash = compute_order_hash(model, weight_kg, clean_text)
+        order_hash = compute_order_hash(model, weight_kg, clean_text, font)
         origin = origin_url.rstrip("/")
 
         engrave_desc = f'Engraving: "{clean_text}"' if clean_text else "No engraving (plain base)"
@@ -280,6 +283,7 @@ class LicenseManager:
             "metadata[order_hash]": order_hash,
             "metadata[model]": model,
             "metadata[weight_kg]": f"{round(float(weight_kg), 2):.2f}",
+            "metadata[font]": font,
             "success_url": f"{origin}/?stripe_session_id={{CHECKOUT_SESSION_ID}}",
             "cancel_url": f"{origin}/?stripe_cancelled=1",
         }
@@ -299,6 +303,7 @@ class LicenseManager:
                 "model": model,
                 "weightKg": round(float(weight_kg), 2),
                 "text": clean_text,
+                "font": font,
                 "orderHash": order_hash,
                 **comm,
             }
@@ -311,6 +316,7 @@ class LicenseManager:
                 "model": model,
                 "weightKg": round(float(weight_kg), 2),
                 "text": clean_text,
+                "font": font,
                 "amountCents": int(comm["amountCents"]),
                 "amountEur": float(comm["amountEur"]),
                 "currency": "eur",
@@ -336,6 +342,7 @@ class LicenseManager:
             pending = dict(self._pending_orders.get(sid, {}))
         model = str(meta.get("model") or pending.get("model") or "")
         text = str(meta.get("text") or pending.get("text") or "")
+        font = meta.get("font") or pending.get("font") or "Arial"
         raw_w = meta.get("weight_kg") or pending.get("weightKg") or 4.5
         try:
             weight_kg = round(float(raw_w), 2)
@@ -350,7 +357,7 @@ class LicenseManager:
             paid = False
         currency = str(data.get("currency") or "eur").lower()
         if paid and model and currency == "eur":
-            expected_hash = compute_order_hash(model, weight_kg, text)
+            expected_hash = compute_order_hash(model, weight_kg, text, font)
             meta_hash = str(meta.get("order_hash") or "")
             comm_cents = int(self.commission_for_weight(weight_kg, model=model)["amountCents"])
             floor_cents = int(compute_commission_eur(weight_kg, DEFAULT_TIERS, model=model)["amountCents"])
@@ -366,6 +373,7 @@ class LicenseManager:
                         "model": model,
                         "weightKg": weight_kg,
                         "text": text,
+                        "font": font,
                         "amountCents": amt_cents,
                         "amountEur": round(amt_cents / 100.0, 2),
                         "currency": "eur",
@@ -381,6 +389,7 @@ class LicenseManager:
             "model": model,
             "weightKg": weight_kg,
             "text": text,
+            "font": font,
             "amountCents": amt_cents,
             "amountEur": round(amt_cents / 100.0, 2),
             "currency": currency,
@@ -417,6 +426,7 @@ class LicenseManager:
                     "model": m,
                     "weightKg": w,
                     "text": t,
+                    "font": rec.get("font") or "Arial",
                     "orderKey": f"{m}|{w:.2f}|{t}",
                     "amountEur": amt_eur,
                     "expiresAtMs": (paid_ts + _RECEIPT_TTL_SECONDS) * 1000,
@@ -424,12 +434,12 @@ class LicenseManager:
         out.sort(key=lambda pair: pair[0], reverse=True)
         return [item for _, item in out]
 
-    def find_reusable_paid_session(self, model: str, weight_kg: float, clean_text: str) -> dict[str, Any] | None:
+    def find_reusable_paid_session(self, model: str, weight_kg: float, clean_text: str, font: str = "Arial") -> dict[str, Any] | None:
         """Return an active (<24h) paid receipt for `(model, weight_kg, clean_text)`, reconciling pending checkouts."""
         comm = self.commission_for_weight(weight_kg, model=model)
         floor_comm = compute_commission_eur(weight_kg, DEFAULT_TIERS, model=model)
         required_cents = max(int(comm["amountCents"]), int(floor_comm["amountCents"]))
-        expected_hash = compute_order_hash(model, weight_kg, clean_text)
+        expected_hash = compute_order_hash(model, weight_kg, clean_text, font)
         now_ts = int(time.time())
         pending_sids: list[tuple[int, str]] = []
         with self._lock:
@@ -456,7 +466,7 @@ class LicenseManager:
 
         for _, sid in sorted(pending_sids, key=lambda pair: pair[0], reverse=True)[:5]:
             try:
-                verified = self.verify_paid_session_for_order(sid, model, weight_kg, clean_text)
+                verified = self.verify_paid_session_for_order(sid, model, weight_kg, clean_text, font)
                 return {"alreadyPaid": True, **verified}
             except LicenseError:
                 continue
@@ -468,6 +478,7 @@ class LicenseManager:
         model: str,
         weight_kg: float,
         clean_text: str,
+        font: str = "Arial",
     ) -> dict[str, Any]:
         """Verify Stripe Checkout payment is complete, un-tampered, <24h old, and bound to `(model, weight_kg, clean_text)`."""
         sid = str(session_id or "").strip()
@@ -478,7 +489,7 @@ class LicenseManager:
         floor_comm = compute_commission_eur(weight_kg, DEFAULT_TIERS, model=model)
         required_cents = max(int(comm["amountCents"]), int(floor_comm["amountCents"]))
         required_eur = round(required_cents / 100.0, 2)
-        expected_hash = compute_order_hash(model, weight_kg, clean_text)
+        expected_hash = compute_order_hash(model, weight_kg, clean_text, font)
 
         now_ts = int(time.time())
         with self._lock:
@@ -526,6 +537,7 @@ class LicenseManager:
             "model": model,
             "weightKg": round(float(weight_kg), 2),
             "text": clean_text,
+            "font": font,
             "amountCents": amt_total,
             "amountEur": round(amt_total / 100.0, 2),
             "currency": "eur",

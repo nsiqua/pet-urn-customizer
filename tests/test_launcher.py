@@ -73,6 +73,7 @@ class TestWindowsLauncher(unittest.TestCase):
             self.assertTrue((app_dir / "assets" / "plate_1.png").is_file())
             self.assertFalse((deep / ".venv").exists())
             self.assertTrue(venv_py.is_file())
+            self.assertFalse((safe_root / "venv" / ".req_stamp").exists())
 
             pip_chk = subprocess.run([str(venv_py), "-m", "pip", "--version"], capture_output=True, text=True, check=False)
             self.assertEqual(pip_chk.returncode, 0, msg=pip_chk.stdout + "\n" + pip_chk.stderr)

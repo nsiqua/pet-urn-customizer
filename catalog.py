@@ -30,7 +30,11 @@ class SizingInfo(TypedDict):
     lidHeightMm: float
 
 
-class CatModelData(TypedDict):
+class _CachedMesh(TypedDict, total=False):
+    studio_mesh: tuple[np.ndarray, np.ndarray, np.ndarray]
+
+
+class CatModelData(_CachedMesh):
     id: str
     body_records: np.ndarray
     disc_records: np.ndarray
@@ -60,6 +64,7 @@ class CatalogItem(TypedDict):
     label: str
     category: str
     available: bool
+    revision: str
     origCapacityMl: float
     origDiamMm: float
     origHeightMm: float
@@ -182,14 +187,19 @@ def format_breed_label(raw_stem: str, slug: str) -> str:
     return f"{full_title} (Complete)"
 
 
+_CAT_BLANK_NAMES = ("Domestic_Shorthair_Complete_Blank.stl", "Domestic ShortHair_Complete_Blank.stl")
+
+
 def build_builtin_specs(workspace_dir: Path, base_stl: Path, default_lid_stl: Path) -> dict[str, ModelSpec]:
     """Return the canonical built-in model specs (8 core cat breeds + standalone base)."""
+    canonical, legacy = (workspace_dir / name for name in _CAT_BLANK_NAMES)
+    cat_path = legacy if not canonical.is_file() and legacy.is_file() else canonical
     return {
         "cat": {
             "id": "cat",
             "label": "Domestic Shorthair Cat Urn (Complete)",
             "file_prefix": "Domestic_Shorthair_Urn",
-            "stl_path": workspace_dir / "Domestic_Shorthair_Complete_Blank.stl",
+            "stl_path": cat_path,
             "lid_path": workspace_dir / "Domestic_Shorthair_Lid.stl",
             "default_cap_ml": 455.7,
             "default_diam_mm": 100.0,
@@ -301,7 +311,7 @@ def sync_discovered_specs(
     builtins = build_builtin_specs(scan_dir, base_stl, default_lid_stl)
     base_spec = builtins.pop("base")
     known_paths = {spec["stl_path"].name.lower() for spec in builtins.values()}
-    known_paths.add("domestic shorthair_complete_blank.stl")
+    known_paths.update(name.lower() for name in _CAT_BLANK_NAMES)
 
     dynamic: list[ModelSpec] = []
     if scan_dir.exists() and scan_dir.is_dir():

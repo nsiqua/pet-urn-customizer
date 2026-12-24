@@ -616,13 +616,13 @@ def assemble_bambu_3mf(
     return out_buf.getvalue()
 
 
-def preflight_verify_3mf_pipeline(eng: Any, model: str, clean_text: str, weight_kg: float) -> None:
+def preflight_verify_3mf_pipeline(eng: Any, model: str, clean_text: str, weight_kg: float, font: str = "Arial") -> None:
     """Run a fast (<25 ms) end-to-end text-cutter + `.3mf` packaging self-test before Stripe checkout."""
     base, cat_spec, sizing = eng._resolve_model_sizing(model, "model_and_lid", weight_kg)
     base.get_lid_for_model(model)
     if clean_text:
         front_angle = cat_spec["front_angle"] if cat_spec is not None else eng.FRONT_ANGLE
-        cutter = eng.build_cutter(clean_text, base, front_angle=front_angle, scale_factor=float(sizing["scale"]))
+        cutter = eng.build_cutter(clean_text, base, front_angle=front_angle, scale_factor=float(sizing["scale"]), font=font)
         if cutter.num_tri() <= 0:
             raise eng.EngraveError("Text outline produced no 3D geometry to engrave.")
 

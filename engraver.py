@@ -16,13 +16,13 @@ import threading
 import time
 from collections import OrderedDict
 from collections.abc import Mapping
+from functools import cached_property
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any
 
 import manifold3d as m3d
 import numpy as np
-import trimesh
 from fontTools.ttLib import TTFont
 from matplotlib.font_manager import FontProperties, findfont
 from matplotlib.textpath import TextPath
@@ -55,7 +55,6 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------- settings
 WORKSPACE_DIR = Path(__file__).resolve().parent
 BASE_STL = WORKSPACE_DIR / "Base with Screw2.stl"
-CAT_STL = WORKSPACE_DIR / "Domestic_Shorthair_Complete_Blank.stl"
 SCOTTISH_FOLD_STL = WORKSPACE_DIR / "Scottish_Fold_Complete_Blank.stl"
 LID_STL = WORKSPACE_DIR / "Scottish_Fold_Lid.stl"
 FONT_FILE = Path(r"C:\Windows\Fonts\arial.ttf")
@@ -83,6 +82,7 @@ LID_ORIG_HEIGHT_MM = 8.78
 
 
 _MODEL_SPECS_DICT: dict[str, ModelSpec] = build_builtin_specs(WORKSPACE_DIR, BASE_STL, LID_STL)
+CAT_STL = _MODEL_SPECS_DICT["cat"]["stl_path"]
 BREED_KEYS: tuple[str, ...] = sync_discovered_specs(_MODEL_SPECS_DICT, WORKSPACE_DIR, BASE_STL, LID_STL)
 MODEL_SPECS: MappingProxyType[str, ModelSpec] = MappingProxyType(_MODEL_SPECS_DICT)
 VALID_EXPORT_MODES = ("model_and_lid", "model_only", "lid_only")
@@ -98,7 +98,11 @@ def _load_font_resources(preferred: Path) -> tuple[FontProperties, dict[int, int
     return props, cmap
 
 
-_FONT_PROPS, _CMAP = _load_font_resources(FONT_FILE)
+FONTS = {"Arial": _load_font_resources(FONT_FILE)}
+for family, filename in (("Georgia", "georgia.ttf"), ("Verdana", "verdana.ttf"), ("Times New Roman", "times.ttf")):
+    path = FONT_FILE.with_name(filename)
+    if path.is_file():
+        FONTS[family] = _load_font_resources(path)
 _LOCK = threading.Lock()
 
 
@@ -167,33 +171,36 @@ class Base:
         auto_discover: bool | None = None,
     ) -> None:
         t = time.time()
-        tm = trimesh.load(str(base_path), process=True)
-        verts = np.asarray(tm.vertices, dtype=np.float32)
-        faces = np.asarray(tm.faces, dtype=np.uint32)
-        self.manifold = m3d.Manifold(m3d.Mesh(vert_properties=verts, tri_verts=faces))
-        if self.manifold.status() != m3d.Error.NoError:
-            raise RuntimeError(f"Base mesh is not manifold: {self.manifold.status()}")
-
-        self.n_base_tris = len(faces)
-        v = verts.astype(np.float64)
-        r = np.hypot(v[:, 0], v[:, 1])
+        self._base_path = base_path
+        self._base_sig = _stat_sig(base_path)
+        # Repeated vertices do not affect extrema or the maximum radius at each Z.
+        self._binary_base = False
+        try:
+            _, self.n_base_tris = read_stl_header(base_path)
+        except RuntimeError:  # Preserve Trimesh support for ASCII bases.
+            vertices, faces = self._load_base_mesh()
+            self.n_base_tris = len(faces)
+        else:
+            self._binary_base = True
+            vertices = self._base_corners()
+        r = np.hypot(vertices[:, 0], vertices[:, 1], dtype=np.float64)
         self.r_outer = float(r.max())
-        self.z_min, self.z_max = float(v[:, 2].min()), float(v[:, 2].max())
+        z = vertices[:, 2]
+        self.z_min, self.z_max = float(z.min()), float(z.max())
         self.orig_height = self.z_max - self.z_min
         self.cat_z_shift = float(-self.z_min)
-        self._outer_profile(v[:, 2], r)
+        self._outer_profile(z, r)
         self.preview = self._preview_shape()
-        del tm, verts, faces, v, r
-        gc.collect()
+        del vertices, z, r
         logger.info(
             "[base] loaded %s tris in %.1fs; R=%.3f Z=%.3f..%.3f",
-            f"{self.manifold.num_tri():,}", time.time() - t, self.r_outer, self.z_min, self.z_max,
+            f"{self.n_base_tris:,}", time.time() - t, self.r_outer, self.z_min, self.z_max,
         )
 
         self._model_lock = threading.Lock()
+        self._mesh_lock = threading.Lock()
         is_prod = model_paths is None and base_path.resolve() == BASE_STL.resolve()
         self._auto_discover = is_prod if auto_discover is None else bool(auto_discover)
-        self._base_path = base_path
         self._scan_dir = WORKSPACE_DIR if is_prod else base_path.resolve().parent
         self._default_lid_path = lid_path
         self._configured_lid_paths: dict[str, Path] | None = dict(lid_paths) if lid_paths is not None else None
@@ -211,6 +218,75 @@ class Base:
         self._default_lid_sig: tuple[int, int] | None = None
         self._init_lids(lid_path, lid_paths)
         self._init_cat_models(self._configured_model_paths)
+
+    def _base_corners(self) -> np.ndarray:
+        records = np.memmap(self._base_path, dtype=_stl_io_mod.STL_DTYPE, mode="r",
+                            offset=84, shape=(self.n_base_tris,))
+        return records["v"].reshape(-1, 3)
+
+    def _load_base_mesh(self) -> tuple[np.ndarray, np.ndarray]:
+        import trimesh
+
+        if self._binary_base:
+            # Same position weld as Trimesh.process for STL, without materializing
+            # a second triangle soup, face normals and identity faces in Trimesh.
+            corners = self._base_corners()
+            digits = trimesh.util.decimal_to_digits(trimesh.constants.tol.merge)
+            return self._weld_corners(corners, 10**digits)
+
+        tm = trimesh.load(str(self._base_path), process=True)
+        return np.asarray(tm.vertices, dtype=np.float32), np.asarray(tm.faces, dtype=np.uint32)
+
+    @staticmethod
+    def _weld_corners(corners, scale):
+        """Group equal rounded positions together, preserving first occurrence order."""
+        def keys(points):
+            scaled = np.multiply(points, scale, dtype=np.float64)
+            return np.rint(scaled, out=scaled).astype(np.int64)
+
+        # Sorting all 11M corners at once can exhaust RAM alongside the viewer.
+        # Buckets only partition the sort. Equality uses all three coordinates.
+        buckets = np.empty(len(corners), dtype=np.uint8)
+        for start in range(0, len(corners), 250_000):
+            chunk = slice(start, start + 250_000)
+            x, y, z = keys(corners[chunk]).T
+            buckets[chunk] = (x ^ y ^ z) % 31
+        first = np.zeros(len(corners), dtype=bool)
+        source = np.empty(len(corners), dtype=np.uint32)
+        for bucket in range(31):
+            rows = np.flatnonzero(buckets == bucket)
+            if not len(rows):
+                continue
+            packed = keys(corners[rows]).view("V24").ravel()
+            _, indices, inverse = np.unique(packed, return_index=True, return_inverse=True)
+            original = rows[indices]
+            first[original] = True
+            source[rows] = original[inverse.ravel()]
+        vertex_id = np.cumsum(first, dtype=np.uint32) - 1
+        return corners[first], vertex_id[source].reshape(-1, 3)
+
+    @cached_property
+    def indexed_base(self):
+        """Share the original triangles until the full solid has been built."""
+        if _stat_sig(self._base_path) != self._base_sig:
+            raise RuntimeError("Base STL changed. Restart the customizer before exporting.")
+        return self._load_base_mesh()
+
+    @cached_property
+    def manifold(self) -> m3d.Manifold:
+        """Build once under the mesh lock."""
+        verts, faces = self.indexed_base
+        solid = m3d.Manifold(m3d.Mesh(vert_properties=verts, tri_verts=faces))
+        if solid.status() != m3d.Error.NoError:
+            raise RuntimeError(f"Base mesh is not manifold: {solid.status()}")
+        del self.indexed_base
+        return solid
+
+    def full_mesh(self) -> m3d.Manifold:
+        # cached_property alone can run twice on Python 3.12+. Keep get_base()
+        # available for interactive edits while the worker builds the mesh.
+        with self._mesh_lock:
+            return self.manifold
 
     def _sync_specs(self) -> tuple[str, ...]:
         global BREED_KEYS
@@ -341,7 +417,7 @@ class Base:
             sig = _stat_sig(m_path)
             if sig is None:
                 continue
-            if self._blank_stats.get(key) == sig and key in self._breed_meta:
+            if self._model_paths.get(key) == m_path and self._blank_stats.get(key) == sig and key in self._breed_meta:
                 continue
             try:
                 head, _ = read_stl_header(m_path)
@@ -426,11 +502,14 @@ class Base:
     def _outer_profile(self, z: np.ndarray, r: np.ndarray) -> None:
         """Measure outer wall profile r(z) on a 0.01 mm grid plus slope dr/dz."""
         m = r > self.r_outer - 2.0
-        zl = np.round(z[m], 3)
-        order = np.argsort(zl, kind="stable")
-        zl, rl = zl[order], r[m][order]
-        levels, start = np.unique(zl, return_index=True)
-        rmax = np.maximum.reduceat(rl, start)
+        # Bin directly in thousandths of a millimetre instead of sorting STL corners.
+        bins = np.rint(z[m].astype(np.float64, copy=False) * 1000).astype(np.intp)
+        first = bins.min()
+        bins -= first
+        radii = np.full(bins.max() + 1, -np.inf)
+        np.maximum.at(radii, bins, r[m])
+        occupied = np.flatnonzero(np.isfinite(radii))
+        levels, rmax = (occupied + first) / 1000, radii[occupied]
         self.prof_z = np.arange(self.z_min, self.z_max + 1e-9, 0.01)
         self.prof_r = np.interp(self.prof_z, levels, rmax)
         k = np.ones(5) / 5
@@ -446,7 +525,7 @@ class Base:
         inner = np.column_stack([rmin, zc])
         outer = np.column_stack([rmax, zc])[::-1]
         profile = m3d.CrossSection([np.vstack([inner, outer])], m3d.FillRule.NonZero)
-        return m3d.Manifold.revolve(profile, 360)
+        return m3d.Manifold.revolve(profile.simplify(0.005), 360)
 
     def _load_lid(self, lid_path: Path) -> LidData:
         """Load a screw-cover lid STL flipped 180 deg so its flat inner face sits on Z=0 and handle faces up."""
@@ -589,6 +668,7 @@ class Base:
                 continue
             catalog.append({
                 "id": key, "label": spec["label"], "category": classify_model_category(key), "available": True,
+                "revision": str((self._blank_stats.get(key), self._lid_stats.get(key), self._default_lid_sig)),
                 "origCapacityMl": orig_cap, "origDiamMm": orig_d, "origHeightMm": orig_h,
                 "lidOrigDiamMm": round(lid["orig_diam_mm"], 2),
                 "lidOrigHeightMm": round(lid["orig_height_mm"], 2),
@@ -618,25 +698,27 @@ class Base:
 
 
 # ---------------------------------------------------------------- text cutter
-def normalise_text(text: str) -> str:
+def normalise_text(text: str, font: str = "Arial") -> str:
     """Validate and normalize optional engraving text (returns ``""`` when left blank)."""
     text = " ".join((text or "").split())
     if not text:
         return ""
     if len(text) > MAX_CHARS:
         raise EngraveError(f"Text is too long ({len(text)} characters, max {MAX_CHARS}).")
-    missing = sorted({c for c in text if c != " " and ord(c) not in _CMAP})
+    if font not in FONTS:
+        raise EngraveError("Unknown font.")
+    missing = sorted({c for c in text if c != " " and ord(c) not in FONTS[font][1]})
     if missing:
-        raise EngraveError(f"Arial has no glyph for: {' '.join(missing)}")
+        raise EngraveError(f"{font} has no glyph for: {' '.join(missing)}")
     return text
 
 
-def _text_polygons(text: str, target_cap_height: float = CAP_HEIGHT, max_width: float | None = None) -> list[np.ndarray]:
+def _text_polygons(text: str, target_cap_height: float = CAP_HEIGHT, max_width: float | None = None, font: str = "Arial") -> list[np.ndarray]:
     """Build 2D glyph polygons scaled within `target_cap_height` and optional `max_width`, centered on x=0."""
     big = 1000.0
-    cap = TextPath((0, 0), "H", size=big, prop=_FONT_PROPS).get_extents().height
+    cap = TextPath((0, 0), "H", size=big, prop=FONTS[font][0]).get_extents().height
     scale = target_cap_height / cap
-    path = TextPath((0, 0), text, size=big, prop=_FONT_PROPS)
+    path = TextPath((0, 0), text, size=big, prop=FONTS[font][0])
     raw = [p[:-1] for p in path.to_polygons(closed_only=True) if len(p) > 3]
     if not raw:
         raise EngraveError("Text contains no printable characters.")
@@ -653,7 +735,7 @@ def _text_polygons(text: str, target_cap_height: float = CAP_HEIGHT, max_width: 
     return [p - [cx, 0.0] for p in polys]
 
 
-def build_cutter(text: str, base: Base, front_angle: float = FRONT_ANGLE, scale_factor: float = 1.0) -> m3d.Manifold:
+def build_cutter(text: str, base: Base, front_angle: float = FRONT_ANGLE, scale_factor: float = 1.0, font: str = "Arial") -> m3d.Manifold:
     """Build surface-normal-warped 3D text cutter in unscaled Base coordinate frame."""
     max_phys_h = min(CAP_HEIGHT * scale_factor, base.orig_height * scale_factor - 2.0 * EDGE_MARGIN)
     if max_phys_h <= 1.0:
@@ -661,7 +743,7 @@ def build_cutter(text: str, base: Base, front_angle: float = FRONT_ANGLE, scale_
 
     phys_depth = min(MAX_DEPTH, max(DEPTH, DEPTH * scale_factor))
     eff_depth, eff_margin = phys_depth / scale_factor, EDGE_MARGIN / scale_factor
-    polys = _text_polygons(text, max_phys_h / scale_factor, max_width=MAX_FRONT_ARC_RAD * base.r_outer)
+    polys = _text_polygons(text, max_phys_h / scale_factor, max_width=MAX_FRONT_ARC_RAD * base.r_outer, font=font)
     allp = np.vstack(polys)
     eff_span_y = float(allp[:, 1].max() - allp[:, 1].min())
     y_shift = (base.z_min + base.z_max) / 2 - (allp[:, 1].min() + allp[:, 1].max()) / 2
@@ -725,33 +807,33 @@ def _resolve_model_sizing(
 
 
 def _cut_base_for_text(
-    text: str, model: str, weight_kg: float | None, export_mode: str, preview: bool = False,
+    text: str, model: str, weight_kg: float | None, export_mode: str, preview: bool = False, font: str = "Arial",
 ) -> tuple[Base, CatModelData | None, SizingInfo, str, np.ndarray]:
     """Resolve sizing, validate text, and Boolean-subtract the curved text cutter from Base."""
     base, cat_spec, sizing = _resolve_model_sizing(model, export_mode, weight_kg)
-    clean_text = normalise_text(text)
+    clean_text = normalise_text(text, font)
     front_angle = cat_spec["front_angle"] if cat_spec is not None else FRONT_ANGLE
-    cutter = build_cutter(clean_text, base, front_angle=front_angle, scale_factor=float(sizing["scale"])) if clean_text else None
+    cutter = build_cutter(clean_text, base, front_angle=front_angle, scale_factor=float(sizing["scale"]), font=font) if clean_text else None
+    solid = base.preview if preview else base.full_mesh()
     with _LOCK:
-        man = base.preview if preview else base.manifold
-        base_rec = _manifold_to_records(man - cutter if cutter is not None else man)
+        base_rec = _manifold_to_records(solid - cutter if cutter is not None else solid)
     return base, cat_spec, sizing, clean_text, base_rec
 
 
 def engrave(
     text: str = "", preview: bool = False, model: str = "cat",
-    weight_kg: float | None = None, export_mode: str = "model_and_lid",
+    weight_kg: float | None = None, export_mode: str = "model_and_lid", font: str = "Arial",
 ) -> tuple[str, bytes | bytearray, SizingInfo]:
     """Engrave custom text onto the selected urn/base and adaptively scale the matching lid."""
     if not preview and export_mode == "lid_only":
         base, _, sizing = _resolve_model_sizing(model, export_mode, weight_kg)
-        clean_text = normalise_text(text)
+        clean_text = normalise_text(text, font)
         lid = base.get_lid_for_model(model)
         lid_rec = scale_records(lid["records"], scale_factor=float(sizing["scale"]), orig_center_xy=lid["center_xy"], target_center_xy=(128.0, 128.0))
         return clean_text, records_to_stl_bytes(lid_rec, f"Scaled Lid ({model}): {sizing['weightKg']}kg"), sizing
 
     t = time.time()
-    base, cat_spec, sizing, clean_text, base_rec = _cut_base_for_text(text, model, weight_kg, export_mode, preview=preview)
+    base, cat_spec, sizing, clean_text, base_rec = _cut_base_for_text(text, model, weight_kg, export_mode, preview=preview, font=font)
     if preview:
         data, n_tris = assemble_preview_stl(base, model, cat_spec, base_rec, clean_text, sizing)
     else:
@@ -765,10 +847,10 @@ def engrave(
     return clean_text, data, sizing
 
 
-def engrave_bambu_3mf(text: str = "", model: str = "cat", weight_kg: float | None = None) -> tuple[str, bytes, SizingInfo]:
+def engrave_bambu_3mf(text: str = "", model: str = "cat", weight_kg: float | None = None, font: str = "Arial") -> tuple[str, bytes, SizingInfo]:
     """Boolean-engrave `text` and package Urn + flipped Lid into a ready-to-print Bambu `.3mf`."""
     t = time.time()
-    base, cat_spec, sizing, clean_text, base_rec = _cut_base_for_text(text, model, weight_kg, "model_and_lid", preview=False)
+    base, cat_spec, sizing, clean_text, base_rec = _cut_base_for_text(text, model, weight_kg, "model_and_lid", preview=False, font=font)
     lid = base.get_lid_for_model(model)
     spec = base.get_spec(model) or MODEL_SPECS[model]
     data = _bambu_export_mod.assemble_bambu_3mf(

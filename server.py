@@ -24,6 +24,7 @@ from typing import Any
 import engraver
 import licensing
 import model_downloads
+import studio
 
 logger = logging.getLogger(__name__)
 
@@ -91,6 +92,8 @@ def _backfill_base(cached_base: Any, eng: types.ModuleType) -> Any:
         cached_base.n_base_tris = cached_base.manifold.num_tri()
     if not hasattr(cached_base, "_model_lock"):
         cached_base._model_lock = threading.Lock()
+    if not hasattr(cached_base, "_mesh_lock"):
+        cached_base._mesh_lock = threading.Lock()
     if not hasattr(cached_base, "_breed_lru"):
         cached_base._breed_lru = OrderedDict((k, None) for k in getattr(cached_base, "cat_models", {}))
     if not hasattr(cached_base, "max_cached_breeds"):
@@ -294,7 +297,7 @@ def _parse_engrave_request(
     headers: Any,
     rfile: Any,
     eng: types.ModuleType,
-) -> tuple[str, str, str, Any, str, str]:
+) -> tuple[str, str, str, Any, str, str, str, bool]:
     """Read and strictly validate `/api/preview`, `/api/checkout/create`, and `/api/engrave` payloads."""
     payload = _read_json_object(headers, rfile)
 
@@ -314,14 +317,28 @@ def _parse_engrave_request(
         raise eng.EngraveError("Unsupported exportFormat.")
     checkout_session_id = _str_field("checkoutSessionId", "")
     weight_kg = payload.get("weightKg", eng.DEFAULT_WEIGHT_KG)
-    return text, model, export_mode, weight_kg, export_format, checkout_session_id
+    font = _str_field("font", "Arial")
+    if font not in eng.FONTS:
+        raise eng.EngraveError("Unknown font.")
+    return text, model, export_mode, weight_kg, export_format, checkout_session_id, font, payload.get("includeBody") is not False
 
 
 class Handler(BaseHTTPRequestHandler):
     _supports_model_delete_native = True
+    protocol_version = "HTTP/1.1"
+    timeout = 90
+
+    def handle(self) -> None:
+        try:
+            super().handle()
+        except (ConnectionResetError, ConnectionAbortedError, BrokenPipeError):
+            # Closing the preview window also closes idle HTTP/1.1 connections.
+            self.close_connection = True
 
     def _send(self, code: int, body: bytes, ctype: str, extra: dict[str, str] | None = None) -> None:
         self.send_response(code)
+        if code >= 400:
+            self.send_header("Connection", "close")
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("X-Content-Type-Options", "nosniff")
@@ -329,7 +346,9 @@ class Handler(BaseHTTPRequestHandler):
         for k, v in (extra or {}).items():
             self.send_header(k, v)
         self.end_headers()
-        self.wfile.write(body)
+        view = memoryview(body)
+        for start in range(0, len(view), 65536):
+            self.wfile.write(view[start:start + 65536])
 
     def _error(self, code: int, msg: str) -> None:
         self._send(code, json.dumps({"error": msg}).encode("utf-8"), "application/json")
@@ -345,6 +364,26 @@ class Handler(BaseHTTPRequestHandler):
             except OSError:
                 logger.exception("[server] failed to read index.html")
                 return self._error(500, "Failed to load UI asset.")
+        assets = {
+            "/studio.css": "text/css", "/studio.js": "text/javascript",
+            "/viewer.js": "text/javascript", "/three.module.min.js": "text/javascript",
+            "/OrbitControls.js": "text/javascript",
+        }
+        if path in assets:
+            return self._send(200, (INDEX.parent / "assets" / path[1:]).read_bytes(),
+                              assets[path], {"Cache-Control": "no-cache"})
+        if path == "/api/thumbnail":
+            model = urllib.parse.parse_qs(parsed_url.query).get("model", [""])[0]
+            base = engraver._base
+            spec = base.get_spec(model) if base else None
+            if spec:
+                try:
+                    file = spec["stl_path"]
+                    png = studio.thumbnail(file, file.stat().st_mtime_ns, model == "base")
+                    return self._send(200, png, "image/png", {"Cache-Control": "private, max-age=60"})
+                except (OSError, RuntimeError, ValueError):
+                    logger.exception("Thumbnail generation failed")
+            return self._error(404, "Model unavailable")
         if path == "/api/checkout/session":
             qs = urllib.parse.parse_qs(parsed_url.query)
             sid = (qs.get("session_id") or [""])[0]
@@ -386,6 +425,7 @@ class Handler(BaseHTTPRequestHandler):
                 200,
                 json.dumps({
                     "ready": ready,
+                    "baseDetail": getattr(base, "detail_state", "idle"),
                     "error": _load_error,
                     "hasCat": "cat" in avail_breeds,
                     "hasScottishFold": "scottish_fold" in avail_breeds,
@@ -402,6 +442,7 @@ class Handler(BaseHTTPRequestHandler):
                     "models": models,
                     "downloadSummary": dl_summary,
                     "downloadState": _download_mgr.snapshot(),
+                    "fonts": list(eng.FONTS),
                     "maxChars": eng.MAX_CHARS,
                     "defaultWeightKg": eng.DEFAULT_WEIGHT_KG,
                     "minWeightKg": eng.MIN_WEIGHT_KG,
@@ -415,9 +456,16 @@ class Handler(BaseHTTPRequestHandler):
             )
         self._error(404, "Not found")
 
+    def _drain_rejected_body(self) -> None:
+        # Windows can reset the socket before a 403 arrives if POST data remains unread.
+        length = self.headers.get("Content-Length", "")
+        if length.isascii() and length.isdecimal() and len(length) <= 7 and int(length) <= MAX_BODY_BYTES:
+            self.rfile.read(int(length))
+
     def do_POST(self) -> None:
         srv_port = self.server.server_address[1]
         if not _is_valid_local_host(self.headers, srv_port) or not _is_trusted_local_origin(self.headers, srv_port):
+            self._drain_rejected_body()
             return self._error(403, "Forbidden cross-origin request.")
         path = urllib.parse.urlsplit(self.path).path
         eng = _current_engraver()
@@ -436,30 +484,33 @@ class Handler(BaseHTTPRequestHandler):
                 return self._error(500, "Internal server error while switching mode.")
 
         if path == "/api/models/delete":
+            if not (lic.is_master_host and lic.app_mode == "master"):
+                self._drain_rejected_body()
             return eng._catalog_mod.handle_delete_model_post(self, sys.modules[__name__], eng, lic)
 
         if path == "/api/models/download":
             return model_downloads.handle_download_post(self, sys.modules[__name__], eng, _download_mgr)
 
         if path == "/api/models/download/cancel":
+            self._drain_rejected_body()
             return model_downloads.handle_download_cancel_post(self, _download_mgr)
 
         if path == "/api/checkout/create":
             try:
-                text, model, _, weight_kg, _, _ = _parse_engrave_request(self.headers, self.rfile, eng)
+                text, model, _, weight_kg, _, _, font, _ = _parse_engrave_request(self.headers, self.rfile, eng)
                 _, _, sizing = eng._resolve_model_sizing(model, "model_and_lid", weight_kg)
-                clean_name = eng.normalise_text(text)
-                reusable = lic.find_reusable_paid_session(model, sizing["weightKg"], clean_name)
+                clean_name = eng.normalise_text(text, font)
+                reusable = lic.find_reusable_paid_session(model, sizing["weightKg"], clean_name, font)
                 if reusable is not None:
                     return self._send(200, json.dumps(reusable).encode("utf-8"), "application/json", {"Cache-Control": "no-store"})
-                eng._bambu_export_mod.preflight_verify_3mf_pipeline(eng, model, clean_name, sizing["weightKg"])
+                eng._bambu_export_mod.preflight_verify_3mf_pipeline(eng, model, clean_name, sizing["weightKg"], font)
                 base_obj = eng.get_base()
                 spec = base_obj.get_spec(model) or eng.MODEL_SPECS[model]
                 session = lic.create_checkout_session(
                     model=model,
                     model_label=spec["label"],
                     weight_kg=sizing["weightKg"],
-                    clean_text=clean_name,
+                    clean_text=clean_name, font=font,
                     origin_url=_resolve_local_origin_url(self.headers, srv_port),
                 )
                 return self._send(200, json.dumps(session).encode("utf-8"), "application/json", {"Cache-Control": "no-store"})
@@ -468,27 +519,33 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as exc:
                 return self._error(500, _record_server_error("checkout_create", exc))
 
-        if path not in ("/api/preview", "/api/engrave"):
+        if path not in ("/api/preview", "/api/engrave", "/api/studio"):
             return self._error(404, "Not found")
         try:
-            text, model, export_mode, weight_kg, export_format, checkout_sid = _parse_engrave_request(self.headers, self.rfile, eng)
+            text, model, export_mode, weight_kg, export_format, checkout_sid, font, include_body = _parse_engrave_request(self.headers, self.rfile, eng)
+            if path == "/api/studio":
+                data, meta = studio.preview(model, weight_kg, text, font, include_body)
+                self._send(200, data, "application/octet-stream",
+                           {"Content-Encoding": "gzip", "X-Studio": meta, "Cache-Control": "no-store"})
+                studio.prepare_detail(eng.get_base())
+                return
             if path == "/api/engrave" and lic.app_mode == "licensee":
                 if export_mode != "model_and_lid":
                     return self._error(400, "Licensee edition only supports Model and Lid export.")
                 _, _, check_sizing = eng._resolve_model_sizing(model, "model_and_lid", weight_kg)
-                clean_check = eng.normalise_text(text)
+                clean_check = eng.normalise_text(text, font)
                 if not checkout_sid.strip():
-                    reusable = lic.find_reusable_paid_session(model, check_sizing["weightKg"], clean_check)
+                    reusable = lic.find_reusable_paid_session(model, check_sizing["weightKg"], clean_check, font)
                     if reusable is not None:
                         checkout_sid = str(reusable["sessionId"])
-                lic.verify_paid_session_for_order(checkout_sid, model, check_sizing["weightKg"], clean_check)
+                lic.verify_paid_session_for_order(checkout_sid, model, check_sizing["weightKg"], clean_check, font)
 
             if path == "/api/engrave" and export_format == "3mf":
-                name, data, sizing = eng.engrave_bambu_3mf(text, model=model, weight_kg=weight_kg)
+                name, data, sizing = eng.engrave_bambu_3mf(text, model=model, weight_kg=weight_kg, font=font)
                 ctype = "application/vnd.ms-package.3dmanufacturing-3dmodel"
             else:
                 name, data, sizing = eng.engrave(
-                    text, preview=(path == "/api/preview"), model=model, weight_kg=weight_kg, export_mode=export_mode,
+                    text, preview=(path == "/api/preview"), model=model, weight_kg=weight_kg, export_mode=export_mode, font=font,
                 )
                 ctype = "model/stl"
         except licensing.LicenseError as exc:

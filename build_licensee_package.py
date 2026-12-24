@@ -12,6 +12,7 @@ HOTFIX_ZIP = WORKSPACE_DIR / "dist" / "Pet_Urn_Launcher_Hotfix.zip"
 
 CODE_FILES = (
     "server.py",
+    "studio.py",
     "engraver.py",
     "catalog.py",
     "stl_io.py",

@@ -190,7 +190,13 @@ if (-not (Test-VenvHealthy $VenvPython)) {
 }
 
 function Sync-Dependencies {
-    $reqHash = if (Test-Path -LiteralPath $ReqFile) { (Get-FileHash -LiteralPath $ReqFile -Algorithm SHA256).Hash } else { "NONE" }
+    # Hash the exact file bytes even when PowerShell cannot autoload Get-FileHash.
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $reqHash = [BitConverter]::ToString($sha.ComputeHash([IO.File]::ReadAllBytes($ReqFile))).Replace('-', '')
+    } finally {
+        $sha.Dispose()
+    }
     $rawStamp = if (Test-Path -LiteralPath $ReqStamp) { Get-Content -LiteralPath $ReqStamp -Raw -ErrorAction SilentlyContinue } else { "" }
     $savedHash = if ($null -ne $rawStamp) { $rawStamp.Trim() } else { "" }
     if ($savedHash -eq $reqHash) { return }
@@ -218,14 +224,14 @@ function Sync-Dependencies {
         $prevEAP2 = $ErrorActionPreference
         $ErrorActionPreference = 'Continue'
         try {
-            $checkOut = (& $VenvPython -c "import numpy, trimesh, manifold3d, matplotlib.font_manager, fontTools; print('Engine OK')" 2>&1) -join "`n"
+            $checkOut = (& $VenvPython -c "import numpy, trimesh, manifold3d, matplotlib.font_manager, fontTools, PIL; print('Engine OK')" 2>&1) -join "`n"
             $engCode = $LASTEXITCODE
             if ($engCode -ne 0 -and $checkOut -match 'DLL load failed') {
                 $winget = Get-Command winget -ErrorAction SilentlyContinue
                 if ($winget -and $winget.Source) {
                     Write-Host "Installing Microsoft VC++ Redistributable..." -ForegroundColor Yellow
                     & $winget.Source install --id Microsoft.VCRedist.2015+.x64 -e --source winget --accept-package-agreements --accept-source-agreements
-                    $checkOut = (& $VenvPython -c "import numpy, trimesh, manifold3d, matplotlib.font_manager, fontTools; print('Engine OK')" 2>&1) -join "`n"
+                    $checkOut = (& $VenvPython -c "import numpy, trimesh, manifold3d, matplotlib.font_manager, fontTools, PIL; print('Engine OK')" 2>&1) -join "`n"
                     $engCode = $LASTEXITCODE
                 }
             }
@@ -236,7 +242,7 @@ function Sync-Dependencies {
             throw "3D engine verification failed:`n$checkOut"
         }
     }
-    $reqHash | Set-Content -LiteralPath $ReqStamp -Encoding ASCII
+    if (-not $BootstrapOnly) { $reqHash | Set-Content -LiteralPath $ReqStamp -Encoding ASCII }
 }
 
 if ($BootstrapOnly) {

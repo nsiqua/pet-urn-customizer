@@ -1,1422 +1,171 @@
 <!doctype html>
 <html lang="en">
-<head>
-<meta charset="utf-8">
-<title>Pet Urn Customizer</title>
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<style>
-  :root { --bg:#16181d; --panel:#20232a; --text:#e8e8ea; --muted:#9aa0aa; --accent:#4f8cff; --err:#ff6b6b; }
-  * { box-sizing: border-box; }
-  body { margin:0; font-family: system-ui, Segoe UI, Arial, sans-serif; background:var(--bg); color:var(--text);
-         display:grid; grid-template-columns: 370px 1fr; height:100vh; }
-  aside { background:var(--panel); padding:22px 24px; display:flex; flex-direction:column; gap:13px; overflow-y:auto; }
-  h1 { font-size:20px; margin:0 0 4px; }
-  p.sub { margin:0; color:var(--muted); font-size:13px; line-height:1.4; }
-  label { font-size:13px; color:var(--muted); display:block; margin-bottom:5px; }
-  input[type="text"], select { width:100%; padding:10px 12px; font-size:15px; border-radius:8px; border:1px solid #3a3f4b;
-                               background:#14161a; color:var(--text); }
-  input[type="text"] { font-size:18px; letter-spacing:1px; }
-  .count { font-size:12px; color:var(--muted); text-align:right; margin-top:4px; }
-  .slider-box { background:#181b21; border:1px solid #2e333e; border-radius:10px; padding:12px 14px; display:flex; flex-direction:column; gap:8px; }
-  .slider-head { display:flex; justify-content:space-between; align-items:center; gap:8px; }
-  .slider-title { font-size:13px; color:var(--muted); }
-  .slider-val { font-size:15px; font-weight:600; color:var(--text); }
-  .weight-inline { display:inline-flex; align-items:baseline; gap:4px; font-size:15px; font-weight:600; color:var(--text); }
-  #weightInput { width:58px; padding:2px 5px; font-size:15px; font-weight:600; text-align:right; color:var(--text);
-                 background:#121419; border:1px solid #343946; border-radius:5px; font-family:inherit;
-                 appearance:textfield; -moz-appearance:textfield; }
-  #weightInput::-webkit-outer-spin-button, #weightInput::-webkit-inner-spin-button { -webkit-appearance:none; margin:0; }
-  #weightInput:hover, #weightInput:focus { border-color:var(--accent); outline:none; }
-  input[type="range"] { width:100%; accent-color:var(--accent); cursor:pointer; margin:2px 0; }
-  .cap-grid { display:grid; grid-template-columns: 1fr 1fr; gap:8px; margin-top:2px; }
-  .cap-card { background:#121419; border:1px solid #282c36; border-radius:7px; padding:7px 10px; }
-  .cap-label { font-size:11px; color:var(--muted); text-transform:uppercase; letter-spacing:0.4px; }
-  .cap-num { font-size:14px; font-weight:600; color:var(--accent); margin-top:2px; }
-  .cap-dims { font-size:11.5px; color:var(--muted); margin-top:2px; line-height:1.45; }
-  button { padding:11px 12px; font-size:14px; border:0; border-radius:8px; cursor:pointer; font-weight:600; }
-  #previewBtn { background:#343a46; color:var(--text); }
-  .dl-group { display:flex; flex-direction:column; gap:8px; }
-  .btn-primary { background:var(--accent); color:white; font-size:15px; padding:12px; }
-  .dl-row { display:grid; grid-template-columns: 1fr 1fr; gap:8px; }
-  .btn-secondary { background:#2a303c; color:var(--text); border:1px solid #3a4150; }
-  button:disabled, input:disabled, select:disabled { opacity:.45; cursor:default; }
-  #status { font-size:13px; min-height:36px; color:var(--muted); line-height:1.4; }
-  #status.err { color:var(--err); }
-  #status.ok { color:#5bd694; }
-  .mode-bar { display:none; align-items:center; justify-content:space-between; gap:8px; background:#14171d;
-              border:1px solid #2d3340; border-radius:9px; padding:7px 10px; }
-  .mode-bar.visible { display:flex; }
-  .mode-label { font-size:11.5px; color:var(--muted); display:flex; align-items:center; gap:6px; }
-  .mode-badge { font-size:10px; padding:2px 6px; border-radius:999px; background:#2b3140; color:#d8dee9; font-weight:600; }
-  .mode-badge.warn { background:#4c3718; color:#ffd479; }
-  .mode-pills { display:inline-flex; background:#0f1116; border-radius:7px; padding:2px; gap:2px; }
-  .mode-pill { padding:4px 10px; font-size:11.5px; border-radius:5px; background:transparent; color:var(--muted); font-weight:600; }
-  .mode-pill.active { background:var(--accent); color:#fff; }
-  .label-row { display:flex; justify-content:space-between; align-items:baseline; margin-bottom:5px; gap:8px; }
-  .label-row label { margin-bottom:0; }
-  .model-hint { display:none; font-size:11px; color:var(--muted); }
-  .model-hint.visible { display:inline; }
-  .cat-tabs { display:flex; background:#0f1116; border:1px solid #2b303c; border-radius:8px; padding:3px; gap:3px; margin-bottom:7px; }
-  .cat-tab { flex:1; padding:6px 8px; font-size:12.5px; font-weight:600; border-radius:6px; background:transparent; color:var(--muted);
-             display:inline-flex; align-items:center; justify-content:center; gap:5px; transition:background .12s, color .12s; }
-  .cat-tab:hover:not(:disabled):not(.active) { background:#1b1f29; color:var(--text); }
-  .cat-tab.active { background:var(--accent); color:#fff; }
-  .cat-tab.cat-tab-base { flex:0 0 auto; padding:6px 11px; }
-  .cat-count { font-size:11px; opacity:.78; font-weight:500; }
-  .model-dropdown { position:relative; }
-  .model-select-btn { width:100%; padding:10px 12px; font-size:15px; font-weight:500; border-radius:8px; border:1px solid #3a3f4b;
-                      background:#14161a; color:var(--text); display:flex; align-items:center; justify-content:space-between; gap:8px; text-align:left; }
-  .model-select-btn:focus-visible { outline:none; border-color:var(--accent); }
-  .model-select-btn .caret { color:var(--muted); font-size:12px; flex-shrink:0; }
-  .model-dropdown-list { position:absolute; left:0; right:0; top:calc(100% + 4px); max-height:320px; z-index:40; display:flex; flex-direction:column;
-                         background:#14161a; border:1px solid #3a3f4b; border-radius:8px; box-shadow:0 12px 28px rgba(0,0,0,.55); overflow:hidden; }
-  .model-search-wrap { padding:6px; border-bottom:1px solid #262b36; background:#14161a; }
-  .model-search-wrap[hidden] { display:none; }
-  .model-search { width:100%; padding:6px 9px; font-size:13px; border-radius:6px; border:1px solid #323744; background:#0f1116; color:var(--text); }
-  .model-search:focus { outline:none; border-color:var(--accent); }
-  .model-option-items { overflow-y:auto; padding:4px; flex:1; }
-  .model-empty { padding:10px; font-size:12.5px; color:var(--muted); text-align:center; }
-  .model-option { padding:8px 10px; font-size:14px; border-radius:6px; cursor:pointer; color:var(--text); user-select:none;
-                  display:flex; justify-content:space-between; align-items:center; gap:8px; }
-  .model-option:hover, .model-option.focused { background:#252b36; }
-  .model-option[aria-selected="true"] { background:#203252; color:#fff; font-weight:600; }
-  .dl-pill { font-size:11px; padding:2px 7px; border-radius:999px; background:#232b3b; color:#8fb7ff; flex-shrink:0; font-weight:600; }
-  .dl-pill.update { background:#443419; color:#ffd479; }
-  .dl-bar { background:#181b21; border:1px solid #2e333e; border-radius:10px; padding:10px 12px; display:flex; flex-direction:column; gap:8px; margin-top:8px; }
-  .dl-bar[hidden], .dl-progress-wrap[hidden] { display:none; }
-  .dl-bar-top { display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; }
-  .dl-bar-text { font-size:12.5px; color:var(--text); line-height:1.35; flex:1 1 150px; }
-  .dl-bar-text.muted { color:var(--muted); }
-  .dl-bar-actions { display:flex; gap:6px; flex-shrink:0; }
-  .btn-dl-sm { padding:6px 10px; font-size:12px; border-radius:6px; font-weight:600; }
-  .btn-dl-primary { background:var(--accent); color:#fff; }
-  .btn-dl-secondary { background:#2a303c; color:var(--text); border:1px solid #3a4150; }
-  .btn-dl-cancel { background:#4c262b; color:#ffb4b4; border:1px solid #753941; }
-  .dl-progress-wrap { display:flex; flex-direction:column; gap:4px; }
-  .dl-progress-track { width:100%; height:7px; background:#0f1116; border-radius:999px; overflow:hidden; border:1px solid #262b36; }
-  .dl-progress-fill { height:100%; width:0%; background:var(--accent); transition:width .18s ease; }
-  .dl-progress-meta { display:flex; justify-content:space-between; font-size:11.5px; color:var(--muted); }
-  .ctx-menu { position:fixed; z-index:100; min-width:210px; max-width:280px; background:#1b1f27; border:1px solid #3a404e;
-              border-radius:9px; padding:5px; box-shadow:0 14px 32px rgba(0,0,0,.6); }
-  .ctx-header { padding:6px 9px; font-size:11.5px; color:var(--muted); border-bottom:1px solid #2b303b; margin-bottom:4px;
-                white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-  .ctx-item { width:100%; padding:8px 10px; font-size:13px; font-weight:600; border-radius:6px; background:transparent; color:var(--text); text-align:left; }
-  .ctx-item.danger { color:#ff7b7b; }
-  .ctx-item.danger:hover { background:rgba(255,107,107,.16); color:#ffd4d4; }
-  .modal-backdrop { position:fixed; inset:0; z-index:200; background:rgba(8,10,14,.72); display:flex; align-items:center; justify-content:center; padding:16px; }
-  .modal-backdrop[hidden], .ctx-menu[hidden], .model-dropdown-list[hidden] { display:none; }
-  .modal-card { width:100%; max-width:410px; background:#20232a; border:1px solid #3a3f4b; border-radius:12px; padding:18px 20px;
-                box-shadow:0 20px 44px rgba(0,0,0,.65); display:flex; flex-direction:column; gap:12px; }
-  .modal-title { font-size:16px; font-weight:700; margin:0; color:var(--text); }
-  .modal-body { font-size:13.5px; color:var(--muted); line-height:1.5; margin:0; }
-  .modal-body strong { color:var(--text); }
-  .modal-actions { display:flex; justify-content:flex-end; gap:8px; margin-top:4px; }
-  .btn-danger { background:#c93b3b; color:#fff; }
-  .btn-danger:hover { background:#de4949; }
-  .specs { font-size:12px; color:var(--muted); border-top:1px solid #333844; padding-top:12px; line-height:1.6; margin-top:auto; }
-  main { position:relative; }
-  #view { width:100%; height:100%; display:block; }
-  .note { position:absolute; left:12px; bottom:10px; font-size:12px; color:var(--muted); }
-</style>
-</head>
-<body>
-<aside>
-  <div>
-    <h1>Pet Urn Customizer</h1>
-    <p class="sub">Select a model, set your pet's live weight, optionally enter a name, preview Urn + Lid in 3D, and download the ready-to-print Bambu Studio .3mf.</p>
-  </div>
-  <div id="modeBar" class="mode-bar">
-    <span class="mode-label">Mode <span id="stripeBadge" class="mode-badge"></span></span>
-    <div class="mode-pills">
-      <button type="button" id="modeMasterBtn" class="mode-pill">Master</button>
-      <button type="button" id="modeLicenseeBtn" class="mode-pill">Licensee</button>
-    </div>
-  </div>
-  <div>
-    <div class="label-row">
-      <label for="modelDropdownBtn">Model</label>
-      <span id="modelRemoveHint" class="model-hint">Right-click to remove</span>
-    </div>
-    <div id="categoryTabs" class="cat-tabs" role="tablist" aria-label="Pet category"></div>
-    <div id="modelDropdown" class="model-dropdown">
-      <button type="button" id="modelDropdownBtn" class="model-select-btn" aria-haspopup="listbox" aria-expanded="false">
-        <span id="modelDropdownLabel">Domestic Shorthair Cat Urn (Complete)</span>
-        <span class="caret" aria-hidden="true">▾</span>
-      </button>
-      <div id="modelDropdownList" class="model-dropdown-list" role="listbox" hidden>
-        <div id="modelSearchWrap" class="model-search-wrap">
-          <input type="search" id="modelSearchInput" class="model-search" placeholder="Search breeds…" autocomplete="off" aria-label="Search breeds">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Pet Urn Studio</title>
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="/studio.css" />
+    <script type="importmap">
+      { "imports": { "three": "/three.module.min.js" } }
+    </script>
+    <script type="module" src="/studio.js"></script>
+  </head>
+  <body>
+    <dialog id="modelContextMenu">
+      <button id="removeModel">Remove model</button>
+    </dialog>
+    <dialog id="confirmDeleteModal" aria-labelledby="deleteTitle">
+      <h2 id="deleteTitle">Remove model?</h2>
+      <p id="deleteInfo"></p>
+      <form method="dialog">
+        <button autofocus>Cancel</button>
+        <button id="confirmRemove" value="remove">Delete files</button>
+      </form>
+    </dialog>
+    <aside>
+      <h1>
+        <svg viewBox="0 0 42 52" aria-hidden="true">
+          <path
+            d="M33 46H12C1 46 2 39 6 39c3 0 3 4 8 4-5-9 0-15 7-20 4-3 3-8 4-12l3-8 4 5 5-2-1 6 4 5-3 3-5-1q-2 4 1 10c1 3-1 7 0 14l3 3h-8l-2-10m-9 8c8-1 6-8 2-9m14-22h1"
+          /></svg
+        >Pet Urn Studio
+      </h1>
+      <div id="library" hidden>
+        <button id="back"><i data-icon="back"></i>Choose model</button>
+        <label class="field"
+          ><i data-icon="search"></i
+          ><input id="modelSearchInput" type="search" placeholder="Search models" aria-label="Search models"
+        /></label>
+        <div id="categoryTabs" role="group" aria-label="Filter models">
+          <button>All</button><button>Cats</button><button>Dogs</button><button>Bases</button>
         </div>
-        <div id="modelOptionItems" class="model-option-items"></div>
+        <div id="breedDownloadBar">
+          <span id="downloadInfo" role="status"></span>
+          <progress id="dlProgressFill" aria-label="Breed download" hidden></progress>
+          <button id="downloadAllBtn">Download all</button>
+          <button id="cancelDownloadBtn" hidden>Cancel download</button>
+        </div>
+        <div id="results"></div>
       </div>
-    </div>
-    <select id="modelSelect" hidden>
-      <option value="cat" selected>Domestic Shorthair Cat Urn (Complete)</option>
-      <option value="scottish_fold">Scottish Fold Cat Urn (Complete)</option>
-      <option value="siberian">Siberian Cat Urn (Complete)</option>
-      <option value="sphynx">Sphynx Cat Urn (Complete)</option>
-      <option value="bengal">Bengal Cat Urn (Complete)</option>
-      <option value="siamese">Siamese Cat Urn (Complete)</option>
-      <option value="norwegian">Norwegian Cat Urn (Complete)</option>
-      <option value="maine_coon">Maine Coon Cat Urn (Complete)</option>
-      <option value="base">Blank Base Only (with Screw)</option>
-    </select>
-    <div id="breedDownloadBar" class="dl-bar" hidden>
-      <div class="dl-bar-top">
-        <div id="dlBarText" class="dl-bar-text"></div>
-        <div class="dl-bar-actions">
-          <button type="button" id="downloadSingleBtn" class="btn-dl-sm btn-dl-primary" hidden>Download Breed</button>
-          <button type="button" id="downloadAllBtn" class="btn-dl-sm btn-dl-secondary" hidden>Download All</button>
-          <button type="button" id="cancelDownloadBtn" class="btn-dl-sm btn-dl-cancel" hidden>Cancel</button>
+      <fieldset id="editor" disabled>
+        <div class="scroll">
+          <section>
+            <h2>Model</h2>
+            <button id="modelDropdownBtn" aria-expanded="false" aria-controls="library">
+              <img alt="" id="currentThumb" hidden /><span id="modelName">Loading models…</span
+              ><i data-icon="next"></i>
+            </button>
+          </section>
+          <section>
+            <div class="row">
+              <h2>Pet’s live weight</h2>
+              <div id="units" class="seg">
+                <button aria-pressed="true">kg</button><button aria-pressed="false">lb</button>
+              </div>
+            </div>
+            <div class="row weight">
+              <label
+                ><input
+                  id="weightInput"
+                  aria-label="Pet weight"
+                  type="number"
+                  step="0.1"
+                  value="4.5" /><span id="unit">kg</span><span id="convertedWeight"></span
+              ></label>
+              <button id="minus" aria-label="Decrease weight"><i data-icon="minus"></i></button>
+              <button id="plus" aria-label="Increase weight"><i data-icon="plus"></i></button>
+            </div>
+            <input
+              type="range"
+              id="range"
+              min="1"
+              max="75"
+              step=".01"
+              value="4.5"
+              aria-label="Pet weight in kilograms"
+            />
+            <dl class="weight-summary">
+              <div>
+                <dt>Urn capacity</dt>
+                <dd id="capReadout">—</dd>
+              </div>
+              <div>
+                <dt id="secondLabel">Commission (EUR)</dt>
+                <dd id="secondReadout" aria-live="polite">—</dd>
+              </div>
+            </dl>
+            <p id="dimensions"></p>
+          </section>
+          <section>
+            <h2><label for="text">Engraving text (optional)</label></h2>
+            <div class="field">
+              <input id="text" maxlength="30" placeholder="Pet’s name" autocomplete="off" /><span
+                id="count"
+                >0 / 30</span
+              >
+            </div>
+            <select id="font" aria-label="Engraving font">
+              <option>Arial</option>
+            </select>
+            <details id="specs">
+              <summary>Engraving and print details</summary>
+              <p>Text fits the front of the urn automatically. Cut depth scales from 1 to 2 mm.</p>
+              <p>
+                Bambu Studio 3MF includes the model and a scaled lid flipped for printing. External tree
+                supports are configured for the model.
+              </p>
+              <p>Drag to rotate and scroll to zoom. Print View shows the build plate layout.</p>
+            </details>
+          </section>
+          <section id="layout" hidden>
+            <h2>Print layout</h2>
+            <div id="plates"></div>
+            <p id="plateSize"></p>
+            <p id="warning"></p>
+          </section>
+        </div>
+        <div class="actions">
+          <div id="modeBar" hidden>
+            <span id="stripeBadge"></span>
+            <div id="mode" class="seg"><button>Master</button><button>Licensee</button></div>
+          </div>
+          <p id="notice" role="status"></p>
+          <button id="verify" hidden>Check payment status</button>
+          <button id="export">
+            <i data-icon="download"></i
+              ><span><b id="exportLabel">Export 3MF</b><small id="baseDetail" role="status">Bambu Studio</small></span>
+          </button>
+        </div>
+      </fieldset>
+    </aside>
+    <main id="stage" aria-label="3D preview">
+      <div id="scene">
+        <canvas id="view" aria-label="Model preview. Drag to rotate, scroll to zoom."></canvas>
+        <div id="tabs" class="seg">
+          <button aria-pressed="true"><i data-icon="cube"></i>Design View</button
+          ><button aria-pressed="false"><i data-icon="grid"></i>Print View</button>
+        </div>
+        <button id="fullscreen" title="Fullscreen" aria-label="Fullscreen">
+          <i data-icon="expand"></i>
+        </button>
+        <div id="message" role="status">
+          <span id="progress">Loading studio…</span><button id="retry" hidden>Retry</button>
+        </div>
+        <div id="tools" role="group" aria-label="Camera views">
+          <button data-view="front"><i data-icon="front"></i>Front</button>
+          <button data-view="side"><i data-icon="side"></i>Side</button>
+          <button data-view="top"><i data-icon="top"></i>Top</button>
+          <button data-view="engraving"><i data-icon="search"></i>Engraving</button>
+          <button data-view="reset"><i data-icon="reset"></i>Reset</button>
         </div>
       </div>
-      <div id="dlProgressWrap" class="dl-progress-wrap" hidden>
-        <div class="dl-progress-track"><div id="dlProgressFill" class="dl-progress-fill"></div></div>
-        <div class="dl-progress-meta"><span id="dlProgressPct">0%</span><span id="dlProgressBytes">0 / 0 MB</span></div>
-      </div>
-    </div>
-  </div>
-  <div class="slider-box">
-    <div class="slider-head">
-      <span class="slider-title">Pet's Live Weight</span>
-      <span class="slider-val weight-inline" id="weightReadout">
-        <input type="number" id="weightInput" min="1.0" max="75.0" step="0.1" value="4.5" aria-label="Pet's live weight in kg">
-        <span>kg / <span id="lbsReadout">9.9 lbs</span></span>
-      </span>
-    </div>
-    <input type="range" id="weightSlider" min="1.0" max="75.0" step="0.1" value="4.5">
-    <div class="cap-grid">
-      <div class="cap-card">
-        <div class="cap-label">Urn Capacity</div>
-        <div class="cap-num" id="capReadout">198 mL · 6.7 fl oz</div>
-      </div>
-      <div class="cap-card">
-        <div class="cap-label" id="secondLabel">Commission (EUR)</div>
-        <div class="cap-num" id="secondReadout">€3.22 · Up to 6 kg</div>
-      </div>
-    </div>
-    <div class="cap-dims" id="dimsReadout">Urn: Ø 74.6 × 109.0 mm · Lid: Ø 48.5 × 6.6 mm</div>
-  </div>
-  <div>
-    <label for="text">Engraving text (optional)</label>
-    <input type="text" id="text" maxlength="30" placeholder="Charlie (optional)" autocomplete="off">
-    <div class="count"><span id="count">0</span> / <span id="maxChars">30</span></div>
-  </div>
-  <button id="previewBtn">Preview Model &amp; Lid</button>
-  <div class="dl-group">
-    <button id="downloadBothBtn" class="btn-primary">Download Model and Lid</button>
-  </div>
-  <div id="status">Loading models…</div>
-  <div class="specs">
-    Format: Bambu Studio .3mf (Urn + flipped Lid)<br>
-    Supports: external tree supports pre-configured<br>
-    Font: Arial · Proportional size (auto-fits 30 chars) · Depth 1–2 mm<br>
-    Lid scales automatically with Urn size
-  </div>
-</aside>
-<main>
-  <canvas id="view"></canvas>
-  <div class="note">3D grid = 10 mm squares (220 × 220 mm build plate). Left = Matching Lid, Right = Model. Preview scales live with slider.</div>
-</main>
-<div id="modelContextMenu" class="ctx-menu" role="menu" hidden>
-  <div id="ctxModelLabel" class="ctx-header"></div>
-  <button type="button" id="ctxRemoveBtn" class="ctx-item danger" role="menuitem">Remove from Customizer…</button>
-</div>
-<div id="confirmDeleteModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="confirmDeleteTitle" hidden>
-  <div class="modal-card">
-    <h2 id="confirmDeleteTitle" class="modal-title">Remove Model Permanently?</h2>
-    <p class="modal-body">
-      Remove <strong id="confirmDeleteLabel"></strong> from Pet Urn Customizer?
-      This will permanently delete its Blank and matching Lid STL files from disk and cannot be undone.
-    </p>
-    <div class="modal-actions">
-      <button type="button" id="cancelDeleteBtn" class="btn-secondary">Cancel</button>
-      <button type="button" id="confirmDeleteBtn" class="btn-danger">Permanently Delete</button>
-    </div>
-  </div>
-</div>
-
-<script type="importmap">
-{ "imports": {
-    "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
-    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
-} }
-</script>
-<script type="module">
-import * as THREE from "three";
-import { OrbitControls } from "three/addons/controls/OrbitControls.js";
-import { STLLoader } from "three/addons/loaders/STLLoader.js";
-
-const $ = (id) => document.getElementById(id);
-const input = $("text"), modelSelect = $("modelSelect"), weightSlider = $("weightSlider"), weightInput = $("weightInput"), lbsReadout = $("lbsReadout"), status = $("status");
-const categoryTabs = $("categoryTabs"), modelDropdown = $("modelDropdown"), modelDropdownBtn = $("modelDropdownBtn"), modelDropdownLabel = $("modelDropdownLabel"), modelDropdownList = $("modelDropdownList");
-const modelSearchWrap = $("modelSearchWrap"), modelSearchInput = $("modelSearchInput"), modelOptionItems = $("modelOptionItems");
-const modelRemoveHint = $("modelRemoveHint"), modelContextMenu = $("modelContextMenu"), ctxModelLabel = $("ctxModelLabel"), ctxRemoveBtn = $("ctxRemoveBtn");
-const confirmDeleteModal = $("confirmDeleteModal"), confirmDeleteLabel = $("confirmDeleteLabel"), cancelDeleteBtn = $("cancelDeleteBtn"), confirmDeleteBtn = $("confirmDeleteBtn");
-const previewBtn = $("previewBtn"), downloadBothBtn = $("downloadBothBtn");
-const modeBar = $("modeBar"), modeMasterBtn = $("modeMasterBtn"), modeLicenseeBtn = $("modeLicenseeBtn"), stripeBadge = $("stripeBadge");
-const secondLabel = $("secondLabel"), secondReadout = $("secondReadout");
-const breedDownloadBar = $("breedDownloadBar"), dlBarText = $("dlBarText");
-const downloadSingleBtn = $("downloadSingleBtn"), downloadAllBtn = $("downloadAllBtn"), cancelDownloadBtn = $("cancelDownloadBtn");
-const dlProgressWrap = $("dlProgressWrap"), dlProgressFill = $("dlProgressFill"), dlProgressPct = $("dlProgressPct"), dlProgressBytes = $("dlProgressBytes");
-
-let mlPerKg = 44.0;
-let minWeightKg = 1.0;
-let maxWeightKg = 75.0;
-let appMode = "licensee";
-let isMasterHost = false;
-let stripeConfigured = false;
-let stripeTestMode = false;
-let commissionTiers = [
-  { max_kg: 6.0, amount_eur: 3.22, label: "Up to 6 kg" },
-  { max_kg: 10.0, amount_eur: 4.29, label: "6–10 kg" },
-  { max_kg: 15.0, amount_eur: 5.49, label: "10–15 kg" },
-  { max_kg: 25.0, amount_eur: 6.99, label: "15–25 kg" },
-  { max_kg: 35.0, amount_eur: 8.99, label: "25–35 kg" },
-  { max_kg: 50.0, amount_eur: 11.49, label: "35–50 kg" },
-  { max_kg: null, amount_eur: 13.99, label: "Above 50 kg" },
-];
-let commissionOverrides = [
-  { model: "poodle", min_kg: 15.01, max_kg: 25.0, amount_eur: 5.76, label: "15–25 kg (Temp Poodle Promo)" },
-];
-const ML_PER_FL_OZ = 29.5735;
-const RECEIPTS_KEY = "paidUrnReceiptsV1";
-
-function loadPaidReceipts() {
-  let map = {};
-  try { map = JSON.parse(localStorage.getItem(RECEIPTS_KEY) || "{}") || {}; } catch {}
-  const now = Date.now();
-  let changed = false;
-  for (const k of Object.keys(map)) {
-    if (!map[k] || !map[k].sessionId || Number(map[k].expiresAtMs || 0) <= now) { delete map[k]; changed = true; }
-  }
-  if (changed) try { localStorage.setItem(RECEIPTS_KEY, JSON.stringify(map)); } catch {}
-  return map;
-}
-function savePaidReceipt(orderKey, sessionId, expiresAtMs = Date.now() + 86400000) {
-  if (!orderKey || !sessionId) return;
-  const map = loadPaidReceipts();
-  map[orderKey] = { sessionId, expiresAtMs };
-  try { localStorage.setItem(RECEIPTS_KEY, JSON.stringify(map)); } catch {}
-}
-function clearPaidReceipt(orderKey) {
-  const map = loadPaidReceipts();
-  if (map[orderKey]) { delete map[orderKey]; try { localStorage.setItem(RECEIPTS_KEY, JSON.stringify(map)); } catch {} }
-}
-function syncReceiptsFromStatus(list) {
-  if (!Array.isArray(list) || !list.length) return;
-  const map = loadPaidReceipts();
-  for (const r of list) {
-    if (r && r.orderKey && r.sessionId && Number(r.expiresAtMs || 0) > Date.now()) {
-      map[r.orderKey] = { sessionId: r.sessionId, expiresAtMs: Number(r.expiresAtMs) };
-    }
-  }
-  try { localStorage.setItem(RECEIPTS_KEY, JSON.stringify(map)); } catch {}
-}
-function currentOrderKey() {
-  return `${modelSelect ? modelSelect.value : "cat"}|${clampWeightKg(weightSlider ? weightSlider.value : 4.5).toFixed(2)}|${(input ? input.value : "").trim().replace(/\s+/g, " ")}`;
-}
-function getMatchingPaidSessionId() {
-  const rec = loadPaidReceipts()[currentOrderKey()];
-  return rec && rec.sessionId ? rec.sessionId : "";
-}
-function hasMatchingPaidOrder() { return Boolean(getMatchingPaidSessionId()); }
-
-function computeCommissionEur(weightKg, model = "") {
-  const w = Math.round(Number(weightKg) * 100) / 100;
-  const mNorm = String(model || "").toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "");
-  if (mNorm && Array.isArray(commissionOverrides)) {
-    for (const ov of commissionOverrides) {
-      if (ov && mNorm === ov.model && w >= Number(ov.min_kg) - 1e-9 && w <= Number(ov.max_kg) + 1e-9) {
-        return { amountEur: Number(ov.amount_eur), tierLabel: String(ov.label) };
-      }
-    }
-  }
-  const tiers = Array.isArray(commissionTiers) && commissionTiers.length ? commissionTiers : [];
-  let chosen = tiers[tiers.length - 1] || { amount_eur: 13.99, label: "Above 50 kg" };
-  for (const t of tiers) {
-    if (t.max_kg == null || w <= Number(t.max_kg) + 1e-9) {
-      chosen = t;
-      break;
-    }
-  }
-  return { amountEur: Number(chosen.amount_eur), tierLabel: String(chosen.label) };
-}
-
-const MODEL_SPECS = {
-  cat: { label: "Domestic Shorthair Cat Urn (Complete)", origCapacityMl: 455.7, origDiamMm: 100.00, origHeightMm: 145.11, lidOrigDiamMm: 64.61, lidOrigHeightMm: 8.78, typicalWeightKg: 4.5, camTargetZ: 50 },
-  scottish_fold: { label: "Scottish Fold Cat Urn (Complete)", origCapacityMl: 507.7, origDiamMm: 100.00, origHeightMm: 149.48, lidOrigDiamMm: 64.61, lidOrigHeightMm: 8.78, typicalWeightKg: 4.5, camTargetZ: 52 },
-  siberian: { label: "Siberian Cat Urn (Complete)", origCapacityMl: 371.5, origDiamMm: 100.00, origHeightMm: 137.63, lidOrigDiamMm: 64.61, lidOrigHeightMm: 8.78, typicalWeightKg: 6.0, camTargetZ: 48 },
-  sphynx: { label: "Sphynx Cat Urn (Complete)", origCapacityMl: 275.2, origDiamMm: 100.00, origHeightMm: 163.07, lidOrigDiamMm: 64.61, lidOrigHeightMm: 8.78, typicalWeightKg: 4.1, camTargetZ: 57 },
-  bengal: { label: "Bengal Cat Urn (Complete)", origCapacityMl: 268.7, origDiamMm: 100.00, origHeightMm: 150.47, lidOrigDiamMm: 64.61, lidOrigHeightMm: 8.78, typicalWeightKg: 5.2, camTargetZ: 53 },
-  siamese: { label: "Siamese Cat Urn (Complete)", origCapacityMl: 249.4, origDiamMm: 100.00, origHeightMm: 158.65, lidOrigDiamMm: 64.61, lidOrigHeightMm: 8.78, typicalWeightKg: 3.8, camTargetZ: 56 },
-  norwegian: { label: "Norwegian Cat Urn (Complete)", origCapacityMl: 353.4, origDiamMm: 100.00, origHeightMm: 133.11, lidOrigDiamMm: 64.61, lidOrigHeightMm: 8.78, typicalWeightKg: 6.2, camTargetZ: 47 },
-  maine_coon: { label: "Maine Coon Cat Urn (Complete)", origCapacityMl: 346.6, origDiamMm: 100.00, origHeightMm: 151.82, lidOrigDiamMm: 64.61, lidOrigHeightMm: 8.78, typicalWeightKg: 7.5, camTargetZ: 53 },
-  base: { label: "Blank Base Only (with Screw)", origCapacityMl: 467.2, origDiamMm: 99.36, origHeightMm: 11.80, lidOrigDiamMm: 64.61, lidOrigHeightMm: 8.78, typicalWeightKg: 4.5, camTargetZ: 6 },
-};
-
-let previewLoadedScale = null;
-let previewLoadedModel = null;
-const knownModelIds = new Set();
-let downloadSummary = { missingCount: 0, missingSizeBytes: 0, updateCount: 0, updateSizeBytes: 0, availableSizeBytes: 0, catalogCount: 0 };
-let downloadState = {
-  status: "idle", mode: "", currentModel: "", currentLabel: "",
-  bytesDownloaded: 0, bytesTotal: 0, completedCount: 0, totalCount: 0,
-  completedModels: [], errors: [], lastError: "",
-};
-let downloadActionInFlight = false;
-let cancelRequested = false;
-
-function isModelInstalled(id) {
-  if (!id || id === "base") return true;
-  const spec = MODEL_SPECS[id];
-  return !spec || spec.installed !== false;
-}
-function formatSize(bytes) {
-  const b = Number(bytes || 0);
-  if (b >= 1024 * 1024 * 1024) return `${(b / (1024 * 1024 * 1024)).toFixed(1)} GB`;
-  return `${Math.max(1, Math.round(b / (1024 * 1024)))} MB`;
-}
-
-function getSpec(model) {
-  return MODEL_SPECS[model] || MODEL_SPECS.cat;
-}
-
-function clampWeightKg(val) {
-  if (String(val ?? "").trim() === "") return getSpec(modelSelect.value).typicalWeightKg || 4.5;
-  const n = Number(val);
-  if (!Number.isFinite(n)) return getSpec(modelSelect.value).typicalWeightKg || 4.5;
-  return Math.min(maxWeightKg, Math.max(minWeightKg, n));
-}
-
-function computeSizing() {
-  const model = modelSelect.value;
-  const spec = getSpec(model);
-  const wKg = clampWeightKg(weightSlider.value);
-  const wLbs = wKg * 2.20462;
-  const capMl = wKg * mlPerKg;
-  const capOz = capMl / ML_PER_FL_OZ;
-  const scale = Math.cbrt(capMl / spec.origCapacityMl);
-  return { wKg, wLbs, capMl, capOz, scale, spec };
-}
-
-function setWeightKg(val, syncInputText = true) {
-  const clamped = clampWeightKg(val);
-  weightSlider.value = clamped.toFixed(1);
-  if (syncInputText) weightInput.value = clamped.toFixed(1);
-  updateSliderReadout(false);
-}
-
-function updateSliderReadout(syncInput = false) {
-  const { wKg, wLbs, capMl, capOz, scale, spec } = computeSizing();
-  const model = modelSelect.value;
-  if (syncInput) weightInput.value = wKg.toFixed(1);
-  lbsReadout.textContent = `${wLbs.toFixed(1)} lbs`;
-  $("capReadout").textContent = `${Math.round(capMl)} mL · ${capOz.toFixed(1)} fl oz`;
-  if (appMode === "master") {
-    secondLabel.textContent = "Urn & Lid Scale";
-    secondReadout.textContent = `${(scale * 100).toFixed(1)}% scale`;
-    downloadBothBtn.textContent = "Download Model and Lid (.3mf)";
-  } else {
-    const comm = computeCommissionEur(wKg, model);
-    secondLabel.textContent = "Commission (EUR)";
-    secondReadout.textContent = `€${comm.amountEur.toFixed(2)} · ${comm.tierLabel}`;
-    downloadBothBtn.textContent = hasMatchingPaidOrder()
-      ? "Download Paid 3MF Again"
-      : `Pay €${comm.amountEur.toFixed(2)} & Download 3MF`;
-  }
-  const urnDiam = (spec.origDiamMm * scale).toFixed(1);
-  const urnH = (spec.origHeightMm * scale).toFixed(1);
-  const lidDiam = (spec.lidOrigDiamMm * scale).toFixed(1);
-  const lidH = (spec.lidOrigHeightMm * scale).toFixed(1);
-  $("dimsReadout").textContent = `Urn: Ø ${urnDiam} × ${urnH} mm · Lid: Ø ${lidDiam} × ${lidH} mm`;
-
-  // Dynamically scale both Urn & Lid in unison on the build plate
-  if (mesh && previewLoadedScale && previewLoadedModel === model) {
-    const rel = scale / previewLoadedScale;
-    mesh.scale.set(rel, rel, rel);
-  }
-}
-
-function applyBreedTypicalWeight(model) {
-  const spec = getSpec(model);
-  setWeightKg(spec.typicalWeightKg || 4.5, true);
-  setCameraForModel(model);
-}
-
-// ---------- 3D view (Z up, like a slicer)
-const canvas = $("view");
-const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
-renderer.setPixelRatio(window.devicePixelRatio);
-const scene = new THREE.Scene();
-scene.background = new THREE.Color(0x2a2d34);
-const camera = new THREE.PerspectiveCamera(35, 1, 1, 2500);
-camera.up.set(0, 0, 1);
-const controls = new OrbitControls(camera, canvas);
-scene.add(new THREE.HemisphereLight(0xffffff, 0x444444, 1.6));
-const dir = new THREE.DirectionalLight(0xffffff, 1.8);
-dir.position.set(60, 180, 140);
-scene.add(dir);
-const grid = new THREE.GridHelper(220, 22, 0x555a66, 0x3a3e47);
-grid.rotation.x = Math.PI / 2;
-scene.add(grid);
-const material = new THREE.MeshStandardMaterial({ color: 0xeeeeee, roughness: 0.55, metalness: 0.0 });
-let mesh = null;
-
-function setCameraForModel(model) {
-  const { scale, spec } = computeSizing();
-  grid.position.z = 0.0;
-  const cx = 14 * scale;
-  if (model === "base") {
-    controls.target.set(cx, 0, 5 * scale);
-    camera.position.set(cx, 225, 115);
-  } else {
-    controls.target.set(cx, 0, spec.camTargetZ * scale);
-    camera.position.set(cx, 315, 118);
-  }
-  controls.update();
-}
-setCameraForModel(modelSelect.value);
-updateSliderReadout();
-
-function resize() {
-  const w = canvas.parentElement.clientWidth, h = canvas.parentElement.clientHeight;
-  if (!w || !h) return;
-  renderer.setSize(w, h, false); camera.aspect = w / h; camera.updateProjectionMatrix();
-}
-window.addEventListener("resize", resize); resize();
-(function loop() { controls.update(); renderer.render(scene, camera); requestAnimationFrame(loop); })();
-
-function showStl(buffer, model, loadedScale) {
-  const geom = new STLLoader().parse(buffer);
-  geom.computeVertexNormals();
-  if (mesh) { scene.remove(mesh); mesh.geometry.dispose(); }
-  mesh = new THREE.Mesh(geom, material);
-  mesh.scale.set(1, 1, 1);
-  previewLoadedScale = loadedScale;
-  previewLoadedModel = model;
-  scene.add(mesh);
-  setCameraForModel(model);
-}
-
-// ---------- UI
-function setStatus(msg, state = "") {
-  status.textContent = msg;
-  status.className = state === true ? "err" : (state || "");
-}
-function busy(b) {
-  previewBtn.disabled = downloadBothBtn.disabled = modeMasterBtn.disabled = modeLicenseeBtn.disabled = b;
-  input.disabled = modelSelect.disabled = modelDropdownBtn.disabled = modelSearchInput.disabled = weightSlider.disabled = weightInput.disabled = b;
-  downloadSingleBtn.disabled = downloadAllBtn.disabled = b || downloadActionInFlight || downloadState.status === "downloading";
-  for (const btn of categoryTabs.querySelectorAll(".cat-tab")) btn.disabled = b;
-  if (b) { closeModelDropdown(); hideContextMenu(); }
-}
-function shouldAutoPreview() { return Boolean(input.value.trim() || previewLoadedModel); }
-input.addEventListener("input", () => { $("count").textContent = input.value.length; updateSliderReadout(false); });
-input.addEventListener("keydown", (e) => { if (e.key === "Enter") preview(); });
-weightSlider.addEventListener("input", () => updateSliderReadout(true));
-weightSlider.addEventListener("change", () => { if (shouldAutoPreview() && isModelInstalled(modelSelect.value)) preview(); });
-weightInput.addEventListener("input", () => {
-  const v = parseFloat(weightInput.value);
-  if (Number.isFinite(v) && v >= minWeightKg && v <= maxWeightKg) {
-    weightSlider.value = String(v);
-    updateSliderReadout(false);
-  }
-});
-let actionBtnPointerDown = false;
-for (const btn of [previewBtn, downloadBothBtn, modeMasterBtn, modeLicenseeBtn]) {
-  btn.addEventListener("pointerdown", () => { actionBtnPointerDown = true; });
-  btn.addEventListener("pointercancel", () => { actionBtnPointerDown = false; });
-}
-window.addEventListener("pointerup", () => { setTimeout(() => { actionBtnPointerDown = false; }, 0); });
-
-weightInput.addEventListener("change", () => {
-  setWeightKg(weightInput.value, true);
-  if (!actionBtnPointerDown && shouldAutoPreview() && isModelInstalled(modelSelect.value)) preview();
-});
-weightInput.addEventListener("keydown", (e) => {
-  if (e.key === "Enter") {
-    e.preventDefault();
-    setWeightKg(weightInput.value, true);
-    if (shouldAutoPreview() && isModelInstalled(modelSelect.value)) preview();
-  }
-});
-const CATEGORY_ORDER = ["cat", "dog", "other", "base"];
-const CATEGORY_LABELS = { cat: "Cats", dog: "Dogs", other: "Other", base: "Base" };
-let allVisibleModels = [];
-let activeCategory = "cat";
-const lastModelByCategory = {};
-
-function inferModelCategory(m) {
-  if (m && typeof m.category === "string" && m.category) return m.category;
-  return (m && m.id === "base") ? "base" : "other";
-}
-function sortedModelsForCategory(cat) {
-  return allVisibleModels
-    .filter((m) => inferModelCategory(m) === cat)
-    .slice()
-    .sort((a, b) => String(a.label || "").localeCompare(String(b.label || "")));
-}
-function availableCategories() {
-  const counts = {};
-  for (const m of allVisibleModels) {
-    const c = inferModelCategory(m);
-    counts[c] = (counts[c] || 0) + 1;
-  }
-  return CATEGORY_ORDER.filter((c) => counts[c] > 0).map((c) => ({ cat: c, count: counts[c] }));
-}
-function renderCategoryTabs() {
-  const cats = availableCategories();
-  if (cats.length && !cats.some((c) => c.cat === activeCategory)) {
-    activeCategory = cats[0].cat;
-  }
-  categoryTabs.replaceChildren();
-  categoryTabs.hidden = cats.length === 0;
-  for (const { cat, count } of cats) {
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.className = "cat-tab" + (cat === activeCategory ? " active" : "") + (cat === "base" ? " cat-tab-base" : "");
-    btn.setAttribute("role", "tab");
-    btn.setAttribute("aria-selected", cat === activeCategory ? "true" : "false");
-    btn.dataset.category = cat;
-    btn.disabled = modelDropdownBtn.disabled;
-    const lbl = document.createElement("span");
-    lbl.textContent = CATEGORY_LABELS[cat] || cat;
-    btn.appendChild(lbl);
-    if (cat !== "base") {
-      const cnt = document.createElement("span");
-      cnt.className = "cat-count";
-      cnt.textContent = `(${count})`;
-      btn.appendChild(cnt);
-    }
-    btn.addEventListener("click", () => { hideContextMenu(); switchCategory(cat); });
-    categoryTabs.appendChild(btn);
-  }
-}
-function renderCategoryOptions() {
-  const items = sortedModelsForCategory(activeCategory);
-  modelSearchWrap.hidden = items.length <= 3;
-  const query = modelSearchWrap.hidden ? "" : modelSearchInput.value.trim().toLowerCase();
-  const filtered = query
-    ? items.filter((m) => String(m.label || "").toLowerCase().includes(query) || String(m.id || "").toLowerCase().includes(query))
-    : items;
-
-  modelOptionItems.replaceChildren();
-  if (!filtered.length) {
-    const empty = document.createElement("div");
-    empty.className = "model-empty";
-    empty.textContent = query ? "No matching breeds" : "No models in this category";
-    modelOptionItems.appendChild(empty);
-    return;
-  }
-  for (const m of filtered) {
-    const divOpt = document.createElement("div");
-    divOpt.className = "model-option";
-    divOpt.setAttribute("role", "option");
-    divOpt.dataset.modelId = m.id;
-    const titleSpan = document.createElement("span");
-    titleSpan.textContent = m.label;
-    divOpt.appendChild(titleSpan);
-    if (m.installed === false && m.downloadSizeBytes > 0) {
-      const pill = document.createElement("span");
-      pill.className = "dl-pill";
-      pill.textContent = `↓ ${formatSize(m.downloadSizeBytes)}`;
-      divOpt.appendChild(pill);
-    } else if (m.updateAvailable) {
-      const pill = document.createElement("span");
-      pill.className = "dl-pill update";
-      pill.textContent = "Update";
-      divOpt.appendChild(pill);
-    }
-    divOpt.addEventListener("click", () => { hideContextMenu(); selectModelById(m.id); });
-    divOpt.addEventListener("contextmenu", (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      showContextMenuForModel(m.id, m.label, e.clientX, e.clientY);
-    });
-    modelOptionItems.appendChild(divOpt);
-  }
-  syncModelDropdownSelection();
-}
-function activateCategoryForModel(modelId) {
-  const match = allVisibleModels.find((m) => m.id === modelId);
-  if (!match) return;
-  const targetCat = inferModelCategory(match);
-  lastModelByCategory[targetCat] = modelId;
-  if (activeCategory !== targetCat) {
-    activeCategory = targetCat;
-    modelSearchInput.value = "";
-  }
-  renderCategoryTabs();
-  renderCategoryOptions();
-}
-function switchCategory(cat) {
-  if (cat === activeCategory) return;
-  const currentId = modelSelect.value;
-  if (currentId) lastModelByCategory[activeCategory] = currentId;
-  activeCategory = cat;
-  modelSearchInput.value = "";
-  renderCategoryTabs();
-  renderCategoryOptions();
-  const items = sortedModelsForCategory(cat);
-  if (!items.length) return;
-  const remembered = lastModelByCategory[cat];
-  const target = (remembered && items.some((m) => m.id === remembered)) ? remembered : items[0].id;
-  selectModelById(target);
-}
-function canRemoveModels() {
-  return Boolean(isMasterHost && appMode === "master");
-}
-function syncModelDropdownSelection() {
-  const curId = modelSelect.value;
-  const spec = getSpec(curId);
-  const selectedOpt = modelSelect.options[modelSelect.selectedIndex];
-  modelDropdownLabel.textContent = (selectedOpt && selectedOpt.textContent) || (spec && spec.label) || curId;
-  for (const el of modelOptionItems.querySelectorAll(".model-option")) {
-    const isSel = el.dataset.modelId === curId;
-    el.setAttribute("aria-selected", isSel ? "true" : "false");
-    el.classList.toggle("focused", isSel);
-  }
-}
-function openModelDropdown() {
-  if (modelDropdownBtn.disabled) return;
-  modelSearchInput.value = "";
-  renderCategoryOptions();
-  modelDropdownList.hidden = false;
-  modelDropdownBtn.setAttribute("aria-expanded", "true");
-  const cur = modelOptionItems.querySelector('.model-option[aria-selected="true"]');
-  if (cur && typeof cur.scrollIntoView === "function") cur.scrollIntoView({ block: "nearest" });
-  if (!modelSearchWrap.hidden) modelSearchInput.focus();
-}
-function closeModelDropdown() {
-  if (!modelDropdownList.hidden) {
-    modelDropdownList.hidden = true;
-    modelDropdownBtn.setAttribute("aria-expanded", "false");
-  }
-}
-function selectModelById(id) {
-  const changed = modelSelect.value !== id;
-  modelSelect.value = id;
-  activateCategoryForModel(id);
-  syncModelDropdownSelection();
-  closeModelDropdown();
-  if (changed) {
-    applyBreedTypicalWeight(id);
-    if (!isModelInstalled(id)) {
-      const sp = getSpec(id);
-      const sz = sp.downloadSizeBytes ? ` (~${formatSize(sp.downloadSizeBytes)})` : "";
-      setStatus(`${sp.label || id} is ready to download${sz} — click Download & Preview.`);
-    } else if (shouldAutoPreview()) {
-      preview();
-    }
-  }
-  renderBreedDownloadBar();
-}
-
-function renderBreedDownloadBar() {
-  const curId = modelSelect.value;
-  const curSpec = MODEL_SPECS[curId] || {};
-  const curInstalled = isModelInstalled(curId);
-  const curUpdate = Boolean(curSpec.updateAvailable);
-  const curSize = Number(curSpec.downloadSizeBytes || 0);
-  previewBtn.textContent = curInstalled ? "Preview Model & Lid" : "Download & Preview";
-
-  if (downloadState && downloadState.status === "downloading") {
-    breedDownloadBar.hidden = false;
-    downloadSingleBtn.hidden = true;
-    downloadAllBtn.hidden = true;
-    cancelDownloadBtn.hidden = false;
-    cancelDownloadBtn.disabled = cancelRequested;
-    dlProgressWrap.hidden = false;
-    const total = Math.max(1, Number(downloadState.bytesTotal || 0));
-    const doneB = Math.min(total, Number(downloadState.bytesDownloaded || 0));
-    const pct = Math.min(100, Math.round((doneB / total) * 100));
-    dlProgressFill.style.width = `${pct}%`;
-    dlProgressPct.textContent = `${pct}%`;
-    dlProgressBytes.textContent = `${formatSize(doneB)} / ${formatSize(downloadState.bytesTotal || doneB)}`;
-    if (downloadState.mode === "all" && Number(downloadState.totalCount || 0) > 1) {
-      const idx = Math.min(downloadState.totalCount, Number(downloadState.completedCount || 0) + 1);
-      dlBarText.textContent = `Downloading ${idx}/${downloadState.totalCount}: ${downloadState.currentLabel || downloadState.currentModel}…`;
-    } else {
-      dlBarText.textContent = `Downloading ${downloadState.currentLabel || downloadState.currentModel}…`;
-    }
-    dlBarText.className = "dl-bar-text";
-    return;
-  }
-
-  cancelRequested = false;
-  cancelDownloadBtn.hidden = true;
-  dlProgressWrap.hidden = true;
-  const missingCount = Number(downloadSummary.missingCount || 0);
-  const availBytes = Number(downloadSummary.availableSizeBytes ?? downloadSummary.missingSizeBytes ?? 0);
-  const updateCount = Number(downloadSummary.updateCount || 0);
-  const totalAvail = missingCount + updateCount;
-  const actionDisabled = previewBtn.disabled || downloadActionInFlight;
-
-  if (!curInstalled || curUpdate) {
-    breedDownloadBar.hidden = false;
-    const szText = curSize > 0 ? ` (${formatSize(curSize)})` : "";
-    dlBarText.textContent = curUpdate
-      ? `Update available for ${curSpec.label || curId}${szText}`
-      : `${curSpec.label || curId} needs download${szText}`;
-    dlBarText.className = "dl-bar-text";
-    downloadSingleBtn.hidden = false;
-    downloadSingleBtn.textContent = curUpdate ? "Update Breed" : "Download Breed";
-    downloadSingleBtn.disabled = actionDisabled;
-    if (totalAvail > 1) {
-      downloadAllBtn.hidden = false;
-      downloadAllBtn.textContent = `Download All (${totalAvail}${availBytes > 0 ? ` · ${formatSize(availBytes)}` : ""})`;
-      downloadAllBtn.disabled = actionDisabled;
-    } else {
-      downloadAllBtn.hidden = true;
-    }
-  } else if (totalAvail > 0) {
-    breedDownloadBar.hidden = false;
-    dlBarText.textContent = `${totalAvail} more breed${totalAvail === 1 ? "" : "s"} available${availBytes > 0 ? ` (${formatSize(availBytes)})` : ""}`;
-    dlBarText.className = "dl-bar-text muted";
-    downloadSingleBtn.hidden = true;
-    downloadAllBtn.hidden = false;
-    downloadAllBtn.textContent = `Download All${availBytes > 0 ? ` (${formatSize(availBytes)})` : ""}`;
-    downloadAllBtn.disabled = actionDisabled;
-  } else {
-    breedDownloadBar.hidden = true;
-  }
-}
-
-let ctxTargetModelId = "";
-let pendingDeleteId = "";
-function hideContextMenu() {
-  if (!modelContextMenu.hidden) modelContextMenu.hidden = true;
-  ctxTargetModelId = "";
-}
-function showContextMenuForModel(modelId, label, clientX, clientY) {
-  if (!canRemoveModels() || modelDropdownBtn.disabled || !modelId || modelId === "base" || !isModelInstalled(modelId)) return;
-  ctxTargetModelId = modelId;
-  ctxModelLabel.textContent = label || modelId;
-  modelContextMenu.hidden = false;
-  const rect = modelContextMenu.getBoundingClientRect();
-  const x = Math.max(8, Math.min(clientX, window.innerWidth - rect.width - 8));
-  const y = Math.max(8, Math.min(clientY, window.innerHeight - rect.height - 8));
-  modelContextMenu.style.left = `${x}px`;
-  modelContextMenu.style.top = `${y}px`;
-}
-function openDeleteModal(modelId, label) {
-  pendingDeleteId = modelId;
-  confirmDeleteLabel.textContent = label || modelId;
-  confirmDeleteModal.hidden = false;
-  confirmDeleteBtn.focus();
-}
-function closeDeleteModal() {
-  if (!confirmDeleteModal.hidden) confirmDeleteModal.hidden = true;
-  pendingDeleteId = "";
-}
-async function confirmDeleteModel() {
-  const targetId = pendingDeleteId;
-  if (!targetId || !canRemoveModels()) { closeDeleteModal(); return; }
-  closeDeleteModal();
-  hideContextMenu();
-  closeModelDropdown();
-  busy(true);
-  setStatus(`Removing ${targetId} from Customizer…`);
-  try {
-    const res = await fetch("/api/models/delete", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ model: targetId }),
-    });
-    if (res.status === 404) {
-      throw new Error("Delete endpoint not active on this server — restart Pet Urn Customizer and try again.");
-    }
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || "Failed to remove model.");
-    for (const c of Object.keys(lastModelByCategory)) {
-      if (lastModelByCategory[c] === targetId) delete lastModelByCategory[c];
-    }
-    if (previewLoadedModel === targetId && mesh) {
-      scene.remove(mesh);
-      mesh.geometry.dispose();
-      mesh = null;
-      previewLoadedModel = null;
-      previewLoadedScale = null;
-    }
-    await refreshCatalogAfterModeSwitch();
-    const lidNote = data.keptSharedDefaultLid ? " (shared default lid kept)" : "";
-    setStatus(`Permanently removed ${data.removedLabel}${lidNote}.`, "ok");
-  } catch (e) {
-    setStatus(e.message, "err");
-  } finally {
-    busy(false);
-  }
-}
-
-modelDropdownBtn.addEventListener("click", () => {
-  hideContextMenu();
-  if (modelDropdownList.hidden) openModelDropdown();
-  else closeModelDropdown();
-});
-modelDropdownBtn.addEventListener("contextmenu", (e) => {
-  e.preventDefault();
-  const curId = modelSelect.value;
-  if (canRemoveModels() && curId && curId !== "base" && isModelInstalled(curId)) {
-    showContextMenuForModel(curId, modelDropdownLabel.textContent, e.clientX, e.clientY);
-  }
-});
-modelDropdownBtn.addEventListener("keydown", (e) => {
-  const opts = Array.from(modelOptionItems.querySelectorAll(".model-option"));
-  if (!opts.length) return;
-  if (e.key === "ArrowDown" || e.key === "ArrowUp") {
-    e.preventDefault();
-    const idx = Math.max(0, opts.findIndex((el) => el.dataset.modelId === modelSelect.value));
-    const nextIdx = e.key === "ArrowDown" ? Math.min(opts.length - 1, idx + 1) : Math.max(0, idx - 1);
-    selectModelById(opts[nextIdx].dataset.modelId);
-  } else if (e.key === "Enter" || e.key === " ") {
-    e.preventDefault();
-    if (modelDropdownList.hidden) openModelDropdown();
-    else closeModelDropdown();
-  }
-});
-modelSearchInput.addEventListener("input", renderCategoryOptions);
-modelSearchInput.addEventListener("keydown", (e) => {
-  if (e.key === "Escape") {
-    e.preventDefault();
-    closeModelDropdown();
-    modelDropdownBtn.focus();
-  } else if (e.key === "Enter") {
-    e.preventDefault();
-    const first = modelOptionItems.querySelector(".model-option");
-    if (first && first.dataset.modelId) selectModelById(first.dataset.modelId);
-  }
-});
-ctxRemoveBtn.addEventListener("click", () => {
-  const targetId = ctxTargetModelId;
-  const targetLabel = ctxModelLabel.textContent;
-  hideContextMenu();
-  if (targetId) openDeleteModal(targetId, targetLabel);
-});
-cancelDeleteBtn.addEventListener("click", closeDeleteModal);
-confirmDeleteBtn.addEventListener("click", confirmDeleteModel);
-confirmDeleteModal.addEventListener("click", (e) => { if (e.target === confirmDeleteModal) closeDeleteModal(); });
-document.addEventListener("click", (e) => {
-  if (!modelDropdown.contains(e.target)) closeModelDropdown();
-  if (!modelContextMenu.contains(e.target)) hideContextMenu();
-});
-document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape") { closeModelDropdown(); hideContextMenu(); closeDeleteModal(); }
-});
-
-modelSelect.addEventListener("change", () => {
-  syncModelDropdownSelection();
-  applyBreedTypicalWeight(modelSelect.value);
-  renderBreedDownloadBar();
-  if (shouldAutoPreview() && isModelInstalled(modelSelect.value)) preview();
-});
-
-async function refreshStatusSnapshot() {
-  try {
-    const res = await fetch("/api/status", { cache: "no-store" });
-    if (!res.ok) return null;
-    const s = await res.json();
-    if (s.ready && !s.error) syncModelsFromStatus(s, false);
-    return s;
-  } catch {
-    return null;
-  }
-}
-
-async function pollDownloadUntilDone(targetModel = "") {
-  let lastCompletedCount = Number(downloadState.completedCount || 0);
-  while (true) {
-    const res = await fetch("/api/models/download/status", { cache: "no-store" });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    downloadState = await res.json();
-    if (Number(downloadState.completedCount || 0) > lastCompletedCount) {
-      lastCompletedCount = Number(downloadState.completedCount || 0);
-      await refreshStatusSnapshot();
-      if (targetModel && isModelInstalled(targetModel)) return true;
-    } else {
-      renderBreedDownloadBar();
-    }
-    if (downloadState.status !== "downloading") {
-      await refreshStatusSnapshot();
-      if (downloadState.status === "completed") {
-        if (targetModel && isModelInstalled(targetModel)) return true;
-        if (!targetModel) {
-          setStatus(`Downloaded ${downloadState.completedCount} breed model${downloadState.completedCount === 1 ? "" : "s"}.`, "ok");
-          return true;
-        }
-        return false;
-      }
-      if (downloadState.status === "cancelled") {
-        setStatus("Download cancelled.");
-        return false;
-      }
-      if (downloadState.status === "error") {
-        throw new Error(downloadState.lastError || (downloadState.errors && downloadState.errors[0]) || "Breed download failed.");
-      }
-      return isModelInstalled(targetModel);
-    }
-    await new Promise((r) => setTimeout(r, 400));
-  }
-}
-
-async function runBreedDownload({ model = "", all = false }) {
-  downloadActionInFlight = true;
-  downloadSingleBtn.disabled = downloadAllBtn.disabled = true;
-  try {
-    const res = await fetch("/api/models/download", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(all ? { all: true } : { model }),
-    });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || "Could not start breed download.");
-    if (data.alreadyInstalled) {
-      await refreshStatusSnapshot();
-      return true;
-    }
-    if (data.state) {
-      downloadState = data.state;
-      renderBreedDownloadBar();
-    }
-    downloadActionInFlight = false;
-    return await pollDownloadUntilDone(all ? "" : model);
-  } finally {
-    downloadActionInFlight = false;
-    renderBreedDownloadBar();
-  }
-}
-
-async function ensureModelInstalledForAction(model) {
-  if (isModelInstalled(model)) return true;
-  busy(true);
-  try {
-    const ok = await runBreedDownload({ model });
-    if (!ok) {
-      busy(false);
-      return false;
-    }
-    return true;
-  } catch (e) {
-    setStatus(e.message, "err");
-    busy(false);
-    return false;
-  }
-}
-
-downloadSingleBtn.addEventListener("click", async () => {
-  const model = modelSelect.value;
-  if (!model || model === "base" || downloadActionInFlight) return;
-  try {
-    const ok = await runBreedDownload({ model });
-    if (ok) {
-      const sp = getSpec(model);
-      setStatus(`${sp.label || model} downloaded and ready.`, "ok");
-      if (shouldAutoPreview() && !previewBtn.disabled) preview();
-    }
-  } catch (e) {
-    setStatus(e.message, "err");
-  }
-});
-
-downloadAllBtn.addEventListener("click", async () => {
-  if (downloadActionInFlight) return;
-  try {
-    await runBreedDownload({ all: true });
-  } catch (e) {
-    setStatus(e.message, "err");
-  }
-});
-
-cancelDownloadBtn.addEventListener("click", async () => {
-  cancelRequested = true;
-  cancelDownloadBtn.disabled = true;
-  try {
-    const res = await fetch("/api/models/download/cancel", { method: "POST" });
-    if (res.ok) {
-      downloadState = await res.json();
-      setStatus("Cancelling download…");
-    }
-  } catch (e) {
-    cancelRequested = false;
-    renderBreedDownloadBar();
-    setStatus(e.message, "err");
-  }
-});
-
-async function call(endpoint, extraBody = {}) {
-  const text = input.value.trim().replace(/\s+/g, " ");
-  const model = modelSelect.value;
-  const weightKg = parseFloat(weightSlider.value);
-  const res = await fetch(endpoint, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ text, model, weightKg, exportMode: "model_and_lid", ...extraBody }),
-  });
-  if (!res.ok) {
-    let msg = res.statusText || `HTTP ${res.status}`;
-    try {
-      const data = await res.json();
-      if (data && data.error) msg = data.error;
-    } catch {}
-    const err = new Error(msg);
-    err.status = res.status;
-    throw err;
-  }
-  return res;
-}
-
-async function preview() {
-  const model = modelSelect.value;
-  if (!(await ensureModelInstalledForAction(model))) return;
-  const { scale, wKg, capMl, spec } = computeSizing();
-  busy(true); setStatus(`Building Model & Lid preview (${wKg.toFixed(1)} kg · ${Math.round(capMl)} mL)…`);
-  try {
-    const res = await call("/api/preview");
-    if (res) {
-      showStl(await res.arrayBuffer(), model, scale);
-      const lidDiam = res.headers.get("X-Lid-Diam-Mm") || (spec.lidOrigDiamMm * scale).toFixed(1);
-      setStatus(`Preview ready (Urn + Ø ${lidDiam} mm Lid). Drag to rotate, scroll to zoom.`);
-    }
-  } catch (e) {
-    if (e && e.status === 402) { clearPaidReceipt(currentOrderKey()); updateSliderReadout(false); }
-    setStatus(e.message, "err");
-  } finally { busy(false); }
-}
-
-async function download3mf(checkoutSessionId = "") {
-  const model = modelSelect.value;
-  const { wKg, capMl } = computeSizing();
-  busy(true); setStatus(`Generating Bambu Studio .3mf (${wKg.toFixed(1)} kg · ${Math.round(capMl)} mL)…`);
-  const t0 = performance.now();
-  try {
-    const res = await call("/api/engrave", { exportFormat: "3mf", checkoutSessionId });
-    if (res) {
-      const hdrName = res.headers.get("X-Filename");
-      const rawName = decodeURIComponent(res.headers.get("X-Text") || "").replace(/ /g, "_");
-      const fileName = hdrName
-        ? decodeURIComponent(hdrName)
-        : (rawName ? `${model}_With_Lid_${rawName}_${wKg.toFixed(1)}kg.3mf` : `${model}_With_Lid_${wKg.toFixed(1)}kg.3mf`);
-      const blob = await res.blob();
-      const a = document.createElement("a");
-      a.href = URL.createObjectURL(blob); a.download = fileName;
-      document.body.appendChild(a); a.click(); a.remove();
-      setTimeout(() => URL.revokeObjectURL(a.href), 60000);
-      setStatus(`Downloaded ${fileName} (${(blob.size / 1e6).toFixed(1)} MB) in ${((performance.now() - t0) / 1000).toFixed(1)} s.`, "ok");
-    }
-  } catch (e) {
-    if (e && e.status === 402) { clearPaidReceipt(currentOrderKey()); updateSliderReadout(false); }
-    setStatus(e.message, "err");
-  } finally { busy(false); }
-}
-
-async function handleDownloadClick() {
-  const text = input.value.trim().replace(/\s+/g, " ");
-  const model = modelSelect.value;
-  if (!(await ensureModelInstalledForAction(model))) return;
-  if (appMode === "master") {
-    await download3mf("");
-    return;
-  }
-  if (hasMatchingPaidOrder()) {
-    await download3mf(getMatchingPaidSessionId());
-    return;
-  }
-  const weightKg = parseFloat(weightSlider.value);
-  const comm = computeCommissionEur(weightKg, model);
-  busy(true);
-  setStatus(`Verifying printer export & opening checkout (€${comm.amountEur.toFixed(2)})…`);
-  try {
-    const res = await call("/api/checkout/create");
-    if (!res) { busy(false); return; }
-    const data = await res.json();
-    if (data.alreadyPaid && data.sessionId) {
-      savePaidReceipt(currentOrderKey(), data.sessionId, Number(data.expiresAtMs) || (Date.now() + 86400000));
-      updateSliderReadout(false);
-      setStatus("Active 24h payment found — downloading Bambu .3mf without charging again…", "ok");
-      await download3mf(data.sessionId);
-      return;
-    }
-    const targetUrl = new URL(String(data.checkoutUrl || ""));
-    if (targetUrl.origin !== "https://checkout.stripe.com") {
-      throw new Error("Blocked unexpected checkout redirect URL.");
-    }
-    sessionStorage.setItem("pendingUrnOrder", JSON.stringify({ model, weightKg, text }));
-    window.location.href = targetUrl.toString();
-  } catch (e) {
-    setStatus(e.message, "err");
-    busy(false);
-  }
-}
-
-async function switchMode(targetMode) {
-  if (!isMasterHost || targetMode === appMode) return;
-  busy(true);
-  try {
-    const res = await fetch("/api/mode", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ mode: targetMode }),
-    });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || "Failed to switch mode");
-    appMode = data.appMode;
-    await refreshCatalogAfterModeSwitch();
-    setStatus(`Switched to ${appMode === "master" ? "Master (no paywall)" : "Licensee (Stripe paywall active)"} mode.`);
-  } catch (e) {
-    setStatus(e.message, "err");
-  } finally {
-    busy(false);
-  }
-}
-
-previewBtn.onclick = preview;
-downloadBothBtn.onclick = handleDownloadClick;
-modeMasterBtn.onclick = () => switchMode("master");
-modeLicenseeBtn.onclick = () => switchMode("licensee");
-
-function updateModeBarUI() {
-  modeBar.classList.toggle("visible", isMasterHost);
-  modeMasterBtn.classList.toggle("active", appMode === "master");
-  modeLicenseeBtn.classList.toggle("active", appMode === "licensee");
-  modelRemoveHint.classList.toggle("visible", canRemoveModels());
-  if (!canRemoveModels()) { hideContextMenu(); closeDeleteModal(); }
-  if (!stripeConfigured) {
-    stripeBadge.textContent = "No Stripe Key";
-    stripeBadge.className = "mode-badge warn";
-  } else if (stripeTestMode) {
-    stripeBadge.textContent = "Stripe Test";
-    stripeBadge.className = "mode-badge";
-  } else {
-    stripeBadge.textContent = "Stripe Live";
-    stripeBadge.className = "mode-badge";
-  }
-}
-
-function syncModelsFromStatus(s, isInitial = false) {
-  if (typeof s.mlPerKg === "number" && Number.isFinite(s.mlPerKg) && s.mlPerKg > 0) mlPerKg = s.mlPerKg;
-  if (typeof s.minWeightKg === "number") {
-    minWeightKg = s.minWeightKg;
-    weightSlider.min = String(s.minWeightKg);
-    weightInput.min = String(s.minWeightKg);
-  }
-  if (typeof s.maxWeightKg === "number") {
-    maxWeightKg = s.maxWeightKg;
-    weightSlider.max = String(s.maxWeightKg);
-    weightInput.max = String(s.maxWeightKg);
-  }
-  if (typeof s.maxChars === "number" && s.maxChars > 0) {
-    input.maxLength = s.maxChars;
-    $("maxChars").textContent = String(s.maxChars);
-  }
-  if (typeof s.appMode === "string") appMode = s.appMode;
-  isMasterHost = Boolean(s.isMasterHost);
-  stripeConfigured = Boolean(s.stripeConfigured);
-  stripeTestMode = Boolean(s.stripeTestMode);
-  if (Array.isArray(s.commissionTiers) && s.commissionTiers.length) commissionTiers = s.commissionTiers;
-  if (Array.isArray(s.commissionOverrides)) commissionOverrides = s.commissionOverrides;
-  if (s.downloadSummary) downloadSummary = s.downloadSummary;
-  if (s.downloadState) downloadState = s.downloadState;
-  syncReceiptsFromStatus(s.activePaidOrders);
-  updateModeBarUI();
-
-  if (!Array.isArray(s.models) || s.models.length === 0) return;
-
-  const hasBreeds = s.models.some((m) => m.id !== "base");
-  const visibleModels = (appMode === "licensee" && hasBreeds)
-    ? s.models.filter((m) => m.id !== "base")
-    : s.models;
-
-  const current = modelSelect.value;
-  let newlyAddedId = null;
-  allVisibleModels = visibleModels.map((m) => ({ ...m, category: inferModelCategory(m) }));
-  modelSelect.replaceChildren();
-  const incomingIds = new Set();
-  for (const m of allVisibleModels) {
-    incomingIds.add(m.id);
-    if (!isInitial && m.id !== "base" && !knownModelIds.has(m.id)) {
-      newlyAddedId = m.id;
-    }
-    MODEL_SPECS[m.id] = {
-      ...(MODEL_SPECS[m.id] || {}),
-      label: m.label,
-      category: m.category,
-      installed: m.installed !== false,
-      downloadable: Boolean(m.downloadable),
-      downloadSizeBytes: Number(m.downloadSizeBytes || 0),
-      updateAvailable: Boolean(m.updateAvailable),
-      origCapacityMl: m.origCapacityMl,
-      origDiamMm: m.origDiamMm,
-      origHeightMm: m.origHeightMm,
-      lidOrigDiamMm: m.lidOrigDiamMm,
-      lidOrigHeightMm: m.lidOrigHeightMm,
-      typicalWeightKg: typeof m.typicalWeightKg === "number" ? m.typicalWeightKg : 4.5,
-      camTargetZ: m.id === "base" ? 6 : Math.round((m.origHeightMm || 145) * 0.35),
-    };
-    const opt = document.createElement("option");
-    opt.value = m.id;
-    opt.textContent = m.label;
-    if (m.id === current) opt.selected = true;
-    modelSelect.appendChild(opt);
-  }
-  const currentRemoved = !incomingIds.has(modelSelect.value);
-  if (currentRemoved && allVisibleModels.length > 0) {
-    const sameCat = sortedModelsForCategory(activeCategory);
-    const fallback = sameCat.length > 0
-      ? sameCat[0]
-      : (sortedModelsForCategory(availableCategories()[0]?.cat || activeCategory)[0] || allVisibleModels[0]);
-    modelSelect.value = fallback.id;
-  }
-  knownModelIds.clear();
-  for (const id of incomingIds) knownModelIds.add(id);
-
-  if (isInitial) {
-    const urlModel = new URLSearchParams(window.location.search).get("model");
-    if (urlModel && incomingIds.has(urlModel)) {
-      modelSelect.value = urlModel;
-    }
-    activateCategoryForModel(modelSelect.value);
-    syncModelDropdownSelection();
-    applyBreedTypicalWeight(modelSelect.value);
-  } else if (newlyAddedId) {
-    modelSelect.value = newlyAddedId;
-    activateCategoryForModel(newlyAddedId);
-    syncModelDropdownSelection();
-    applyBreedTypicalWeight(newlyAddedId);
-    if (shouldAutoPreview()) preview();
-  } else {
-    activateCategoryForModel(modelSelect.value);
-    syncModelDropdownSelection();
-    if (currentRemoved) {
-      applyBreedTypicalWeight(modelSelect.value);
-      if (shouldAutoPreview() && isModelInstalled(modelSelect.value)) preview();
-    } else {
-      updateSliderReadout(true);
-    }
-  }
-  renderBreedDownloadBar();
-}
-
-async function refreshCatalogAfterModeSwitch() {
-  const res = await fetch("/api/status", { cache: "no-store" });
-  if (!res.ok) return;
-  const s = await res.json();
-  if (s.ready && !s.error) syncModelsFromStatus(s, false);
-}
-
-async function handleStripeReturn() {
-  const params = new URLSearchParams(window.location.search);
-  const sid = params.get("stripe_session_id");
-  const cancelled = params.get("stripe_cancelled");
-  if (!sid && !cancelled) return false;
-
-  history.replaceState(null, "", window.location.pathname);
-  let saved = null;
-  try { saved = JSON.parse(sessionStorage.getItem("pendingUrnOrder") || "null"); } catch {}
-  sessionStorage.removeItem("pendingUrnOrder");
-
-  if (cancelled) {
-    if (saved) {
-      if (saved.model && MODEL_SPECS[saved.model]) { modelSelect.value = saved.model; activateCategoryForModel(saved.model); syncModelDropdownSelection(); }
-      if (saved.weightKg) setWeightKg(saved.weightKg, true);
-      if (typeof saved.text === "string") { input.value = saved.text; $("count").textContent = String(input.value.length); }
-    }
-    setStatus("Payment cancelled — ready when you are.");
-    return true;
-  }
-
-  busy(true);
-  setStatus("Verifying Stripe payment…");
-  try {
-    const res = await fetch(`/api/checkout/session?session_id=${encodeURIComponent(sid)}`, { cache: "no-store" });
-    const info = await res.json();
-    if (!res.ok) throw new Error(info.error || "Could not verify Stripe session.");
-    const mId = info.model || (saved && saved.model);
-    const wKg = info.weightKg || (saved && saved.weightKg);
-    const txt = typeof info.text === "string"
-      ? info.text
-      : (saved && typeof saved.text === "string" ? saved.text : "");
-    if (mId && MODEL_SPECS[mId]) { modelSelect.value = mId; activateCategoryForModel(mId); syncModelDropdownSelection(); }
-    if (wKg) setWeightKg(wKg, true);
-    input.value = txt;
-    $("count").textContent = String(txt.length);
-    setCameraForModel(modelSelect.value);
-    if (info.expired) {
-      clearPaidReceipt(currentOrderKey());
-      updateSliderReadout(false);
-      setStatus("This payment receipt expired after 24 hours. Click Pay & Download 3MF to start a new order.", "err");
-      busy(false);
-      return true;
-    }
-    if (!info.paid) {
-      setStatus("Stripe payment was not completed.", "err");
-      busy(false);
-      return true;
-    }
-    savePaidReceipt(currentOrderKey(), sid, Number(info.expiresAtMs) || (Date.now() + 86400000));
-    updateSliderReadout(true);
-    setStatus(`Payment confirmed (€${Number(info.amountEur || 0).toFixed(2)})! Downloading Bambu .3mf…`, "ok");
-    await download3mf(sid);
-  } catch (e) {
-    setStatus(e.message, "err");
-    busy(false);
-  }
-  return true;
-}
-
-let isReady = false;
-let refreshInFlight = false;
-async function refreshCatalogSilently() {
-  if (!isReady || modelSelect.disabled || refreshInFlight) return;
-  refreshInFlight = true;
-  try {
-    const res = await fetch("/api/status", { cache: "no-store" });
-    if (!res.ok) return;
-    const s = await res.json();
-    if (s.ready && !s.error) syncModelsFromStatus(s, false);
-  } catch {} finally {
-    refreshInFlight = false;
-  }
-}
-window.addEventListener("focus", refreshCatalogSilently);
-document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState === "visible") refreshCatalogSilently();
-});
-
-// Wait until the server has loaded all models
-busy(true);
-let pollFailures = 0;
-(async function poll() {
-  try {
-    const res = await fetch("/api/status", { cache: "no-store" });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const s = await res.json();
-    pollFailures = 0;
-    if (s.error) {
-      setStatus(s.error, "err");
-      return;
-    }
-    if (s.ready) {
-      isReady = true;
-      syncModelsFromStatus(s, true);
-      busy(false);
-      if (downloadState && downloadState.status === "downloading") {
-        pollDownloadUntilDone("").catch((e) => setStatus(e.message, "err"));
-      }
-      const handledReturn = await handleStripeReturn();
-      if (!handledReturn) {
-        setStatus("Ready. Choose a model, adjust weight, enter a name (optional), and click Preview Model & Lid.");
-        input.focus();
-      }
-      return;
-    }
-  } catch {
-    pollFailures += 1;
-    if (pollFailures >= 5) {
-      setStatus("Server unreachable — check that python server.py is running.", "err");
-    }
-  }
-  setTimeout(poll, 1000);
-})();
-</script>
-</body>
+      <footer>
+        <div>Capacity <b id="capacity">—</b></div>
+        <div>Height <b id="height">—</b></div>
+        <div>Diameter <b id="diameter">—</b></div>
+        <div>Scale <b id="scale">—</b></div>
+      </footer>
+    </main>
+  </body>
 </html>

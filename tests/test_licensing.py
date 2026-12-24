@@ -79,6 +79,7 @@ class TestCommissionTiers(unittest.TestCase):
         h3 = licensing.compute_order_hash("dachshund", 9.5, "Max")
         self.assertEqual(h1, h2)
         self.assertNotEqual(h1, h3)
+        self.assertNotEqual(h1, licensing.compute_order_hash("dachshund", 9.5, "Charlie", "Georgia"))
 
 
 class TestModeControlAndStripePaywall(unittest.TestCase):
@@ -207,6 +208,32 @@ class TestModeControlAndStripePaywall(unittest.TestCase):
         self.assertEqual(form["cancel_url"], ["http://127.0.0.1:8000/?stripe_cancelled=1"])
         self.assertEqual(res["sessionId"], "cs_test_a1B2c3D4")
         self.assertEqual(res["amountEur"], 4.29)
+
+    def test_font_round_trip_and_legacy_arial_receipt(self) -> None:
+        manager = licensing.LicenseManager(workspace_dir=self.root)
+        sid = "cs_test_FontReceipt"
+        with mock.patch.object(manager, "_stripe_request") as stripe:
+            stripe.return_value = {"id": sid, "url": "https://checkout.stripe.com/c/pay/" + sid}
+            manager.create_checkout_session(
+                model="cat", model_label="Cat", weight_kg=4.5, clean_text="Milo",
+                origin_url="http://localhost:8000", font="Georgia",
+            )
+            form = stripe.call_args.kwargs["form_data"]
+            self.assertEqual(form["metadata[font]"], "Georgia")
+            stripe.return_value = {
+                "id": sid, "payment_status": "paid", "status": "complete",
+                "amount_total": 322, "currency": "eur",
+                "metadata": {k[9:-1]: v for k, v in form.items() if k.startswith("metadata[")},
+            }
+            self.assertEqual(manager.fetch_checkout_session_status(sid)["font"], "Georgia")
+            self.assertTrue(manager.verify_paid_session_for_order(sid, "cat", 4.5, "Milo", "Georgia")["paid"])
+            with self.assertRaises(licensing.LicenseError):
+                manager.verify_paid_session_for_order(sid, "cat", 4.5, "Milo", "Arial")
+            self.assertEqual(manager.active_paid_orders()[0]["font"], "Georgia")
+            self.assertEqual(manager.find_reusable_paid_session("cat", 4.5, "Milo", "Georgia")["sessionId"], sid)
+            self.assertIsNone(manager.find_reusable_paid_session("cat", 4.5, "Milo", "Arial"))
+            del stripe.return_value["metadata"]["font"]
+            self.assertEqual(manager.fetch_checkout_session_status("cs_test_Old")["font"], "Arial")
 
     def test_verify_and_record_paid_session_enforces_exact_order_and_idempotency(self) -> None:
         mgr = licensing.LicenseManager(

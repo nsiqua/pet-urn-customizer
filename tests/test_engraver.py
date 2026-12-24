@@ -1,10 +1,12 @@
 """Unit and integration tests for Pet Urn Customizer (`pet-urn-customizer`)."""
 from __future__ import annotations
 
+import gzip
 import http.client
 import io
 import json
 import math
+import re
 import struct
 import sys
 import tempfile
@@ -26,6 +28,7 @@ import engraver
 import licensing
 import server
 import stl_io
+import studio
 
 
 def _write_binary_stl(path: Path, records: np.ndarray, header_text: str) -> None:
@@ -110,6 +113,24 @@ def _build_synthetic_dachshund_body_records(face_deg: float = -61.0, lateral_off
         .translate([128.0, 128.0, 10.0])
     )
     return stl_io.manifold_to_records(dach)
+
+
+class TestDomesticShorthairDiscovery(unittest.TestCase):
+    def test_legacy_filename_and_canonical_precedence(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            legacy = root / "Domestic ShortHair_Complete_Blank.stl"
+            canonical = root / "Domestic_Shorthair_Complete_Blank.stl"
+            specs = {}
+            legacy.touch()
+            for expected in (legacy, canonical, legacy):
+                if expected == canonical:
+                    canonical.touch()
+                else:
+                    canonical.unlink(missing_ok=True)
+                catalog.sync_discovered_specs(specs, root, root / "base.stl", root / "lid.stl")
+                self.assertEqual(specs["cat"]["stl_path"], expected)
+                self.assertEqual([k for k, s in specs.items() if s["stl_path"].is_file()], ["cat"])
 
 
 class TestEngraverMultiModelAndLid(unittest.TestCase):
@@ -234,6 +255,111 @@ class TestEngraverMultiModelAndLid(unittest.TestCase):
                 expected_diam = self.synth_base.get_lid_for_model(bkey)["orig_diam_mm"] * sizing["scale"]
                 lid_v = np.frombuffer(stl_lid[84:], dtype=stl_io.STL_DTYPE, count=n_lid)["v"].reshape(-1, 3)
                 self.assertAlmostEqual(float(lid_v[:, 0].max() - lid_v[:, 0].min()), expected_diam, delta=0.1)
+
+    def test_binary_base_matches_processed_stl(self) -> None:
+        import trimesh
+
+        original = trimesh.load(str(self.base_stl), process=True)
+        vertices, faces = self.synth_base._load_base_mesh()
+        np.testing.assert_array_equal(vertices, original.vertices.astype(np.float32))
+        np.testing.assert_array_equal(faces, original.faces)
+        z = original.vertices[:, 2]
+        radius = np.hypot(*original.vertices[:, :2].T)
+        wall = radius > radius.max() - 2
+        levels = np.unique(np.round(z[wall], 3))
+        peaks = [radius[wall & (np.round(z, 3) == level)].max() for level in levels]
+        expected = np.interp(self.synth_base.prof_z, levels, peaks)
+        np.testing.assert_array_equal(self.synth_base.prof_r, expected)
+
+    def test_detail_and_export_share_one_full_mesh_while_edits_continue(self) -> None:
+        base = engraver.Base(self.base_stl, model_paths={"cat": self.cat_stl},
+                             lid_path=self.lid_stl, max_cached_breeds=1)
+        started, release, finished = threading.Event(), threading.Event(), threading.Event()
+        load_mesh = base._load_base_mesh
+        prepare = studio._prepare_detail
+
+        def paused_load():
+            started.set()
+            if not release.wait(10):
+                raise TimeoutError("Mesh worker was not released")
+            return load_mesh()
+
+        def worker(target):
+            try:
+                prepare(target)
+            finally:
+                finished.set()
+
+        with mock.patch.object(engraver, "_base", base), mock.patch.object(
+            base, "_load_base_mesh", side_effect=paused_load
+        ) as load, mock.patch.object(studio, "_prepare_detail", side_effect=worker) as task, \
+                mock.patch.object(studio, "_CLUSTER_THRESHOLD", 1):
+            studio.prepare_detail(base)
+            try:
+                self.assertTrue(started.wait(5))
+                studio.prepare_detail(base)
+                _, quick = studio.preview("cat", 6, "Luna", "Arial", True)
+                self.assertFalse(json.loads(quick)["detailed"])
+            finally:
+                release.set()
+            _, data, sizing = engraver.engrave_bambu_3mf("Luna", model="cat", weight_kg=6)
+            self.assertTrue(data.startswith(b"PK"))
+            self.assertTrue(finished.wait(5))
+            self.assertEqual(base.detail_state, "ready")
+            _, detail = studio.preview("cat", 6, "Luna", "Arial", False)
+            self.assertTrue(json.loads(detail)["detailed"])
+            self.assertEqual(json.loads(detail)["lengths"][1:3], [0, 0])
+            self.assertEqual(json.loads(detail)["sizing"], sizing)
+            self.assertEqual(json.loads(quick)["sizing"], sizing)
+            self.assertIsNot(base.studio_base, base.manifold)
+            task.assert_called_once()
+            load.assert_called_once()
+
+    def test_failed_detail_keeps_preview_and_full_export_independent(self) -> None:
+        base = engraver.Base(self.base_stl, model_paths={}, lid_path=self.lid_stl)
+        with mock.patch.object(studio, "_CLUSTER_THRESHOLD", 1), mock.patch.object(
+            studio, "_cluster_base", side_effect=RuntimeError("Invalid preview")
+        ), self.assertLogs("studio", level="ERROR"):
+            studio._prepare_detail(base)
+        self.assertEqual(base.detail_state, "failed")
+        with mock.patch.object(engraver, "get_base", return_value=base):
+            _, meta = studio.preview("base", 5, "Luna", "Arial", True)
+            self.assertFalse(json.loads(meta)["detailed"])
+            _, data, sizing = engraver.engrave("Luna", model="base", weight_kg=5)
+            _assert_valid_binary_stl(self, data)
+            self.assertEqual(sizing, json.loads(meta)["sizing"])
+
+    def test_studio_defers_full_base_and_refreshes_custom_blank(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = root / "Base with Screw2.stl"
+            _write_binary_stl(path, self.base_rec, "Synthetic Base")
+            base = engraver.Base(path, lid_path=root / "missing.stl", auto_discover=True,
+                                 max_cached_breeds=1)
+            blank = root / "Custom_Pet_Complete_Blank.stl"
+            first = _build_synthetic_cat_body_records(face_deg=30)
+            replacement = _build_synthetic_cat_body_records(face_deg=45)
+            # Change file size too, even on filesystems with coarse timestamps.
+            replacement = np.concatenate([replacement, replacement[:1]])
+            with mock.patch.object(engraver, "get_base", return_value=base), mock.patch.object(
+                base, "_load_base_mesh", wraps=base._load_base_mesh
+            ) as load:
+                for cap, body in ((250, first), (400, replacement)):
+                    header = f"BLANKv1|cap_ml={cap}|body_tris={len(body)}|base_tris={len(self.base_rec)}"
+                    _write_binary_stl(blank, np.concatenate([body, self.base_placed]), header)
+                    _, meta = studio.preview("custom_pet", 5, "Luna", "Arial", True)
+                    sizing = json.loads(meta)["sizing"]
+                    self.assertEqual(sizing["origCapacityMl"], cap)
+                    self.assertEqual(sizing["weightKg"], 5)
+                load.assert_not_called()
+                _, data, exported = engraver.engrave("Luna", model="custom_pet", weight_kg=5)
+                self.assertEqual(exported, sizing)
+                self.assertGreater(_assert_valid_binary_stl(self, data), len(body))
+                self.assertEqual(base.manifold.num_tri(), len(self.base_rec))
+                load.assert_called_once()
+                blank.unlink()
+                with self.assertRaises(engraver.EngraveError):
+                    studio.preview("custom_pet", 5, "", "Arial", True)
 
     def test_lazy_breed_lru_cache_eviction(self) -> None:
         model_paths = {"cat": self.cat_stl, "scottish_fold": self.sf_stl}
@@ -457,6 +583,17 @@ class TestEngraverMultiModelAndLid(unittest.TestCase):
 class TestEngraverServerAPI(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
+        TestEngraverMultiModelAndLid.setUpClass()
+        cls.addClassCleanup(TestEngraverMultiModelAndLid.tearDownClass)
+        # Full STL tests exercise the master edition in an isolated workspace.
+        workspace = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(workspace.cleanup)
+        root = Path(workspace.name)
+        (root / "master.key").write_text("fixture", encoding="utf-8")
+        manager = server.licensing.LicenseManager(workspace_dir=root)
+        patcher = mock.patch.object(server, "_license_mgr", manager)
+        patcher.start()
+        cls.addClassCleanup(patcher.stop)
         cls.httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
         cls.port = cls.httpd.server_address[1]
         cls.thread = threading.Thread(target=cls.httpd.serve_forever, daemon=True)
@@ -482,6 +619,36 @@ class TestEngraverServerAPI(unittest.TestCase):
         raw = json.dumps(body).encode("utf-8") if body is not None else None
         return self._req_raw(method, path, raw)
 
+    def test_studio_controls_and_local_assets(self) -> None:
+        code, _, html = self._req("GET", "/")
+        self.assertEqual(code, 200)
+        ids = re.findall(r'id="([^"]+)"', html.decode())
+        self.assertEqual(len(ids), len(set(ids)))
+        for asset in ("studio.css", "studio.js", "viewer.js", "OrbitControls.js", "three.module.min.js"):
+            code, headers, body = self._req("GET", "/" + asset)
+            self.assertEqual(code, 200, asset)
+            self.assertIn("css" if asset.endswith(".css") else "javascript", headers["Content-Type"])
+            if asset == "studio.js":
+                refs = re.findall(r'(?:[$]|press)\("([^"]+)"', body.decode())
+                self.assertFalse(set(refs) - set(ids))
+
+    def test_studio_mesh_and_layout(self) -> None:
+        synth = TestEngraverMultiModelAndLid.synth_base
+        with mock.patch.object(engraver, "get_base", return_value=synth):
+            for model in ("base", "cat"):
+                for include in (True, False):
+                    code, headers, response = self._req("POST", "/api/studio", {
+                        "model": model, "text": "" if include else "Charlie", "includeBody": include,
+                    })
+                    self.assertEqual(code, 200)
+                    meta = json.loads(headers["X-Studio"])
+                    self.assertEqual(4 * sum(meta["lengths"]), len(gzip.decompress(response)))
+                    self.assertEqual(meta["plate"], 256)
+                    self.assertEqual(meta["lengths"][1] > 0, model == "cat" and include)
+                    self.assertGreater(meta["lengths"][0], 0)
+                    self.assertGreater(meta["lengths"][3], 0)
+            self.assertEqual(self._req("POST", "/api/studio", {"font": "../file"})[0], 400)
+
     def test_status_preview_and_three_download_modes(self) -> None:
         synth = TestEngraverMultiModelAndLid.synth_base
         with mock.patch.object(engraver, "_base", synth), mock.patch.object(
@@ -489,7 +656,7 @@ class TestEngraverServerAPI(unittest.TestCase):
         ), mock.patch.object(server, "_current_engraver", return_value=engraver):
             code, _, html_body = self._req("GET", "/")
             self.assertEqual(code, 200)
-            self.assertIn(b"Scottish Fold Cat Urn", html_body)
+            self.assertIn(b"Pet Urn Studio", html_body)
 
             code, _, _ = self._req("GET", "/nonexistent")
             self.assertEqual(code, 404)
@@ -501,6 +668,7 @@ class TestEngraverServerAPI(unittest.TestCase):
             self.assertEqual(st["maxChars"], 30)
             self.assertTrue(st["hasCat"])
             self.assertTrue(st["hasScottishFold"])
+            self.assertTrue(any("Scottish Fold Cat Urn" in m["label"] for m in st["models"]))
             self.assertTrue(st["hasLid"])
             self.assertEqual(
                 [m["id"] for m in st["models"]],
